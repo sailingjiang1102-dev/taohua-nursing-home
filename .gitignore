@@ -1,0 +1,32 @@
+# 依赖
+node_modules/
+
+# 玩家存档：SQLite 主库与 WAL/SHM 伴随文件
+# 存档内含住户进度与会话令牌哈希，绝不入库
+state/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# 环境与凭据
+.env
+.env.*
+*.pem
+*.key
+
+# 日志与临时产物
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 编辑器
+.vscode/
+.idea/
+
+# 备份与打包产物
+*.zip
+*.tar
+*.tar.gz
+*_backup/
