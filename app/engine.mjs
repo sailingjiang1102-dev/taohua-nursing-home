@@ -1,5 +1,5 @@
 import {createAccess,sessionKey} from './access.mjs'
-import {styles,land,quote,moveQuote,serviceCost,services,serviceNames,ornaments,effects,prices,decor,kinds} from './public/catalog.mjs'
+import {mealPeriods,teaSnacks,localDishes,boardSize,waitMs,turnMs,teaRooms,menus,foodLimits,crops,goods,corn,poultry,bedPrices,feedPrice,millYield,birdLimit,styles,land,quote,moveQuote,serviceCost,services,serviceNames,ornaments,effects,prices,decor,kinds} from './public/catalog.mjs'
 import {poolSize,orderOf} from './public/copy.mjs'
 const norm=x=>String(x??'').normalize('NFKC').trim().toLowerCase()
 function ok(test,msg,code=400){if(!test)throw Object.assign(new Error(msg),{code})}
@@ -57,7 +57,7 @@ function draw(w,p,key){
  if(used.length>RING)used.shift()
  return idx
 }
-const NEEDS_PLOT=new Set(['hire','call','rename','place','move','checkin'])
+const NEEDS_PLOT=new Set(['dine','deliver','chess','farm','hire','call','rename','place','move','checkin'])
 // 园区服务定数：每个工种配 5 台机器人 + 5 名真人（5 工种 × 10 = 50 个实体）。
 // 独享独占 1 个实体；共享最多 3 户共用 1 个实体，因此总服务能力最多 50 × 3 = 150（= 30 户 × 5 工种）。
 const POOL=5,SHARE=3
@@ -113,7 +113,420 @@ function nameOf(s,world,id){
  ok(!Object.values(world.people).some(p=>p.id!==id&&norm(name)===norm(p.name)),'已有同名院落，请另取一个名字')
  return name
 }
-function apply(w,p,a){
+// 农场按户保存，地块的浇水日期独立于作物和购买记录，避免同日收获后重复刷地。
+function farmOf(p){
+ const f=p.farm??{}
+ return {
+  beds:Array.from({length:bedPrices.length},(_,i)=>({paid:i===0?0:null,last:'',crop:null,...f.beds?.[i]})),
+  sheds:f.sheds??[null,null], birds:f.birds??[], nest:f.nest??[0,0],
+  seeds:f.seeds??crops.map(()=>0), produce:f.produce??goods.map(()=>0),
+  seedCost:f.seedCost??crops.map(c=>c.seed), feedCost:f.feedCost??feedPrice,
+  grain:f.grain??0, feed:f.feed??0
+ }
+}
+function farmView(p){
+ if(!p.plot||!p.farm)return null
+ const f=farmOf(p)
+ return {beds:f.beds.map(b=>b.paid===null?false:b.crop),sheds:f.sheds.map(n=>n!==null),
+  birds:f.birds.map(({kind,age})=>({kind,age}))}
+}
+function runFarm(p,a,refund=false,now=Date.now()){
+ const f=p.farm=farmOf(p), today=dayKey(now)
+ const {op,k,id}=a
+ const bird=f.birds.find(b=>b.id===id)
+ const flock=j=>f.birds.filter(b=>b.kind===j)
+ const bed=index(k,f.beds.length)?f.beds[k]:null
+ const animal=index(k,2)?poultry[k]:null
+ const veg=index(k,crops.length)?crops[k]:null
+ const paid=(label,price)=>{
+  // 饲料每份 5000 金币，不能套用只接收整万的 pay。
+  const coins=price*10000
+  ok(Number.isSafeInteger(coins)&&coins>0&&a.price===price,'请核对价格')
+  ok(p.coins>=coins,'金币不足')
+  p.coins-=coins
+  log(p,label+'　−'+price+' 万')
+ }
+ const giveBack=(label,price)=>{
+  ok(price>0&&a.price===price,'请核对实付价')
+  credit(p,refundOf(price))
+  log(p,'退还'+label+'　+'+showWan(refundOf(price))+' 万（已扣 5%）')
+ }
+ if(refund){
+  switch(op){
+   case 'bed':
+    ok(bed?.paid>0&&!bed.crop,'只能退还空置的付费菜地')
+    giveBack('第'+(k+1)+'块菜地',bed.paid);bed.paid=null;return
+   case 'shed':
+    ok(animal&&f.sheds[k]!==null&&!flock(k).length,'请先安置好舍里的鸡鸭')
+    giveBack(animal.name+'舍',f.sheds[k]);f.sheds[k]=null;return
+   case 'bird':
+    ok(bird,'没有这只鸡鸭')
+    giveBack(bird.name,bird.paid);f.birds=f.birds.filter(b=>b!==bird);return
+   case 'seed':
+    ok(veg&&f.seeds[k]>0,'没有可退的种子')
+    giveBack(veg.name+'种子',f.seedCost[k]);f.seeds[k]--;return
+   case 'feed':
+    ok(f.feed>0,'只有购入且未使用的饲料可以退')
+    giveBack('饲料一份',f.feedCost);f.feed--;return
+   default:ok(false,'无法退还')
+  }
+ }
+ switch(op){
+  case 'bed':
+   ok(bed&&bed.paid===null,'菜地已开垦或不存在')
+   paid('开垦第'+(k+1)+'块菜地',bedPrices[k]);bed.paid=bedPrices[k];break
+  case 'seed':
+   ok(veg&&f.seeds[k]<99,'请检查种类，每种最多存 99 包')
+   ok(!f.seeds[k]||f.seedCost[k]===veg.seed,'请先用完或退还旧价种子')
+   f.seedCost[k]=veg.seed
+   paid(veg.name+'种子',veg.seed);f.seeds[k]++;break
+  case 'sow':
+   ok(bed&&bed.paid!==null&&!bed.crop,'请选空地')
+   ok(index(a.seed,crops.length)&&f.seeds[a.seed]>0,'请先购买种子')
+   f.seeds[a.seed]--;bed.crop={sku:a.seed,days:0};break
+  case 'water':{
+   const c=bed?.crop
+   ok(c&&c.days<crops[c.sku].days,'请选择生长中的作物')
+   ok(bed.last!==today,'这块地今天浇过了，明天再来吧')
+   bed.last=today;c.days++;break
+  }
+  case 'harvest':{
+   const c=bed?.crop
+   ok(c&&c.days>=crops[c.sku].days,'还没有成熟的作物')
+   f.produce[c.sku]++;bed.crop=null;break
+  }
+  case 'mill':
+   ok(f.produce[corn]>0,'需要一份玉米')
+   f.produce[corn]--;f.grain+=millYield;break
+  case 'shed':
+   ok(animal&&f.sheds[k]===null,'禽舍已建或种类无效')
+   paid('搭建'+animal.name+'舍',animal.shed);f.sheds[k]=animal.shed;break
+  case 'bird':{
+   ok(animal&&f.sheds[k]!==null,'请先搭建相应的禽舍')
+   const group=flock(k)
+   ok(group.length<birdLimit,'禽舍已经住满了')
+   paid('购入小'+animal.name+'苗',animal.cost)
+   const name=animal.names.find(n=>!group.some(b=>b.name===n))
+   f.birds.push({id:crypto.randomUUID(),kind:k,name,age:0,last:'',eggs:0,paid:animal.cost});break
+  }
+  case 'name':{
+   const name=typeof a.name==='string'?a.name.trim():''
+   ok(bird&&name&&[...name].length<=10&&!/[<>\u0000-\u001f\u007f]/.test(name),'名字需为 1 至 10 个字，不能含尖括号或换行')
+   bird.name=name;break
+  }
+  case 'buyFeed':
+   ok([1,10].includes(a.qty)&&f.feed+a.qty<=999,'每次可买 1 或 10 份，最多存 999 份')
+   ok(!f.feed||f.feedCost===feedPrice,'请先用完或退还旧价饲料')
+   f.feedCost=feedPrice
+   paid('饲料 × '+a.qty,feedPrice*a.qty);f.feed+=a.qty;break
+  case 'feed':{
+   const group=id===undefined?f.birds.filter(b=>b.last!==today):[bird]
+   ok(group.length&&group.every(b=>b&&b.last!==today),'没有待喂的鸡鸭')
+   const count=group.reduce((s,b)=>s+poultry[b.kind].ration,0)
+   ok(f.feed+f.grain>=count,'饲料不足，可去买饲料或用玉米加工')
+   const grain=Math.min(f.grain,count)
+   f.grain-=grain;f.feed-=count-grain
+   for(const b of group){
+    b.last=today
+    if(b.age<poultry[b.kind].days)b.age++
+    else{b.eggs++;f.nest[b.kind]++}
+   }
+   break
+  }
+  case 'collect':
+   ok(f.nest.some(n=>n>0),'窝里还没有蛋')
+   f.nest.forEach((n,i)=>{f.produce[crops.length+i]+=n;f.nest[i]=0});break
+  case 'sell':{
+   const n=a.qty
+   ok(index(k,goods.length)&&Number.isSafeInteger(n)&&n>0&&f.produce[k]>=n,'请核对库存和出售数量')
+   const item=goods[k]
+   const unit=quotes(today)[k]
+   ok(a.day===today&&a.price===unit,'收购价已变，请重新确认')
+   const coins=unit*n
+   credit(p,coins);f.produce[k]-=n
+   log(p,'农贸收购 · '+item.name+' × '+n+'　+'+showWan(coins)+' 万');break
+  }
+  default:ok(false,'没有这项农活')
+ }
+}
+
+// 北京时间的当日行情。最低为原收购价，所有报价、扣款都用整数金币。
+function quotes(day){
+ const serial=Date.parse(day+'T00:00:00Z')/86400000
+ return goods.map((item,k)=>{
+  const phase=(serial*(k%4+1)+Math.floor(serial/7)*3+k*7)%5
+  const bonus=[0,15,5,20,10][phase]
+  return item.sale*100*(100+bonus)
+ })
+}
+export function foodToday(w,id,now){
+ const day=dayKey(now),hour=new Date(now+28800000).getUTCHours()
+ const batch=hour<12?1:hour<18?2:3
+ const prices=quotes(day),yesterday=quotes(dayKey(now-86400000))
+ const book=w.kitchen?.day===day?w.kitchen:{}
+ const serial=Date.parse(day+'T00:00:00Z')/86400000
+ const menu=menus[serial%menus.length]
+ const orders=menu.items.map(k=>{
+  const [total,limit]=foodLimits[k]
+  const used=book.used?.[k]??0, mine=book.byHome?.[id]?.[k]??0
+  const released=Math.ceil(total*batch/3)
+  const left=released-used
+  return {k,total,limit,used,mine,released,left,can:Math.max(0,Math.min(limit-mine,left)),price:Math.round(prices[k]*1.3)}
+ })
+ return {day,prices,yesterday,batch,next:batch===1?'12:00':batch===2?'18:00':'明天 00:00',
+  title:menu.title,orders,thanks:book.thanks??[],expense:book.expense??0}
+}
+// 供货一经收购，按到货顺序凑齐一锅就加工。每种原料的上界是当天采购限额。
+// 旧版当日已有的交货，按各户台账补回来源；新交货保留成交时的院名。
+function pantry(w,day){
+ const book=w.kitchen?.day===day?w.kitchen:{}
+ if(book.pantry)return book.pantry
+ const bin={raw:goods.map(()=>[]),trays:localDishes.map(()=>[])}
+ for(const [id,amounts] of Object.entries(book.byHome??{})){
+  for(const [k,qty] of amounts.entries()){
+   if(qty)bin.raw[k].push(...Array(qty).fill(w.people[id]?.name||'园区邻居'))
+  }
+ }
+ cookReady(bin)
+ return bin
+}
+function cookReady(bin){
+ localDishes.forEach((dish,i)=>{
+  while(dish.need.every(([k,n])=>bin.raw[k].length>=n)){
+   const homes=dish.need.flatMap(([k,n])=>bin.raw[k].splice(0,n))
+   bin.trays[i].push({left:dish.yield,homes:[...new Set(homes)]})
+  }
+ })
+}
+function mealClock(now){
+ const hour=new Date(now+28800000).getUTCHours()
+ return {day:dayKey(now),period:hour<5?0:hour<11?1:hour<17?2:3}
+}
+function diningGuest(p,now){
+ return (p.mealInvites??[]).filter(g=>g.until>now)
+}
+export function diningToday(w,p,now){
+ const {day,period}=mealClock(now),bin=pantry(w,day)
+ const keys=menus[(Date.parse(day+'T00:00:00Z')/86400000)%menus.length].items
+ const specials=localDishes.map(({name,price,need},i)=>{
+  const trays=bin.trays[i]
+  const left=trays.reduce((n,b)=>n+b.left,0)
+  return {i,name,price,left,homes:trays[0]?.homes??[],missing:need.map(([k,n])=>[k,Math.max(0,n-bin.raw[k].length)]),
+   today:need.every(([k])=>keys.includes(k))}
+ }).filter(s=>s.today||s.left)
+ return {day,period,specials,basicTaken:p.mealClaims?.[period]===day,
+  invites:diningGuest(p,now),receipt:p.lastMeal??null,
+  revenue:w.mealIncome?.day===day?w.mealIncome.amount:0,totalRevenue:w.mealIncome?.total??0}
+}
+function dinnerReceipt(now,items,total,extra={}){
+ return {...mealClock(now),items,total,story:Math.floor(Math.random()*65536),...extra}
+}
+export function serveMeal(w,p,a,now){
+ const {day,period}=mealClock(now)
+ ok(p.plot,'请先选地入住')
+ if(a.op==='attend'){
+  const inbox=diningGuest(p,now),ticket=inbox.find(g=>g.id===a.ticket)
+  ok(ticket,'这份邀请已经用过或已过期')
+  p.mealInvites=inbox.filter(g=>g!==ticket)
+  p.lastMeal=dinnerReceipt(now,ticket.items,0,{host:ticket.host,sources:ticket.sources??[]})
+  log(p,'赴「'+ticket.host+'」的约 · 已由邻居结账')
+  return
+ }
+ ok(a.day===day&&a.period===period,'餐次已经更换，请重新点餐')
+ const menu=mealPeriods[period]
+ if(a.op==='basic'){
+  p.mealClaims??=mealPeriods.map(()=>'')
+  ok(p.mealClaims[period]!==day,'这一餐已经领过了')
+  p.mealClaims[period]=day
+  p.lastMeal=dinnerReceipt(now,[[menu.basic,1]],0,{basic:true})
+  log(p,menu.name+' · '+menu.basic+'　免费')
+  return
+ }
+ ok(a.op==='order'&&Array.isArray(a.lines)&&a.lines.length>0&&a.lines.length<=24,'请核对餐单')
+ const guests=a.guests??[]
+ ok(Array.isArray(guests)&&guests.length<=29&&new Set(guests).size===guests.length,'请核对受邀住户')
+ const friends=guests.map(id=>{
+  const q=typeof id==='string'&&Object.hasOwn(w.people,id)&&w.people[id]
+  ok(q&&q!==p&&q.plot,'只能邀请其他已经入住的邻居')
+  ok(diningGuest(q,now).length<8,'「'+q.name+'」的请柬已满，本单未扣款')
+  return q
+ })
+ const seen=new Set(),items=[],specials=[]
+ let total=0
+ for(const line of a.lines){
+  ok(line&&typeof line==='object','菜品无效')
+  const {group,i,qty}=line
+  ok(Number.isInteger(qty)&&qty>0&&qty<=99,'每道菜限 1 到 99 份')
+  ok(['main','snack','local'].includes(group),'菜品无效')
+  const list=group==='main'?menu.items:group==='snack'?teaSnacks:localDishes
+  ok(index(i,list.length)&&!seen.has(group+i),'菜品无效或重复')
+  seen.add(group+i)
+  const [name,unit]=group==='local'?[list[i].name,list[i].price]:list[i]
+  if(group==='local'){
+   ok(period!==0,'限定菜从早餐开始供应')
+   specials.push({i,qty})
+  }
+  ok(unit===line.price,'菜价已变，请重新核对')
+  items.push([name,qty]);total+=qty*unit
+ }
+ ok(Number.isSafeInteger(total)&&total>0&&a.total===total,'请重新核对总价')
+ ok(p.coins>=total,'余额不足，请减少份数')
+ const bin=pantry(w,day)
+ for(const {i,qty} of specials){
+  ok(bin.trays[i].reduce((s,b)=>s+b.left,0)>=qty,'「'+localDishes[i].name+'」余量不足，请重新点餐')
+ }
+ const previous=w.mealIncome??{}
+ const income={day,amount:(previous.day===day?previous.amount:0)+total,total:(previous.total??0)+total}
+ ok(Number.isSafeInteger(income.total),'账本金额超出范围')
+ const sources=new Set()
+ for(const {i,qty} of specials){
+  let rest=qty
+  const trays=bin.trays[i]
+  while(rest){
+   const first=trays[0],n=Math.min(first.left,rest)
+   first.homes.forEach(name=>sources.add(name))
+   first.left-=n;rest-=n
+   if(!first.left)trays.shift()
+  }
+ }
+ if(specials.length)w.kitchen.pantry=bin
+ w.mealIncome=income;p.coins-=total
+ // 一桌只结一次，来宾收到的是已付的请柬。赴约不再扣库存或占免费餐。
+ const ticket={id:crypto.randomUUID(),host:p.name,items,sources:[...sources],until:now+86400000}
+ for(const q of friends){
+  q.mealInvites=[ticket,...diningGuest(q,now)]
+  q.version++
+  log(q,'「'+p.name+'」请你吃饭，24 小时内可到桂花食堂赴约')
+ }
+ p.lastMeal=dinnerReceipt(now,items,total,{guests:friends.map(q=>q.name),sources:[...sources],orderRequest:a.request})
+ log(p,(friends.length?'请客 · '+friends.length+' 户':'桂花食堂')+' · '+items[0][0]+(items.length>1?'等':'')+'　−'+showWan(total)+' 万')
+}
+
+function deliverFood(w,p,a,now){
+ const {k,qty}=a,f=farmOf(p),board=foodToday(w,p.id,now)
+ const order=board.orders.find(o=>o.k===k)
+ ok(order&&board.day===a.day&&order.price===a.price,'食堂菜单或价格已更新，请重新确认')
+ ok(Number.isSafeInteger(qty)&&qty>0&&f.produce[k]>=qty,'仓房里没有这么多收成')
+ ok(qty<=order.can,'其他邻居刚送了货，或已达到今日限额，请刷新采购单')
+ if(w.kitchen?.day!==board.day)w.kitchen={day:board.day,used:goods.map(()=>0),byHome:{},thanks:[],expense:0}
+ const book=w.kitchen,coins=qty*order.price
+ book.pantry=pantry(w,board.day)
+ book.pantry.raw[k].push(...Array(qty).fill(p.name))
+ cookReady(book.pantry)
+ const home=book.byHome[p.id]??=goods.map(()=>0)
+ home[k]+=qty;book.used[k]+=qty;book.expense+=coins
+ f.produce[k]-=qty;p.farm=f;credit(p,coins)
+ book.thanks=[{name:p.name,k,qty},...book.thanks].slice(0,6)
+ log(p,'桂花食堂 · '+goods[k].name+' × '+qty+'　+'+showWan(coins)+' 万')
+}
+// 一户最多参与一桌，棋盘只记落子顺序。对局结束时清桌，个人仅保留最近 8 局。
+function teaStats(p){
+ return {wins:0,losses:0,draws:0,streak:0,best:0,losing:0,paid:0,history:[],...p.tea}
+}
+function hallToday(w,id){
+ const rooms=(w.tables??[]).filter(t=>t.guest||!t.invite||[t.host,t.invite].includes(id))
+ return {rooms,earned:w.teaIncome??0,stats:teaStats(w.people[id]),
+  recent:w.teaRecent??[],leaders:Object.values(w.people).filter(p=>p.tea?.wins&&p.plot)
+   .map(p=>({name:p.name,wins:p.tea.wins,best:p.tea.best}))
+   .sort((a,b)=>b.wins-a.wins||b.best-a.best).slice(0,5)}
+}
+function occupied(t,id){return t.host===id||t.guest===id}
+function toMove(t){return t.moves.length%2?t.guest:t.host}
+export function five(moves){
+ const n=boardSize,last=moves.at(-1),x=last%n,y=Math.floor(last/n)
+ const own=new Set(moves.filter((_,i)=>i%2===(moves.length-1)%2))
+ for(const [dx,dy] of [[1,0],[0,1],[1,1],[1,-1]]){
+  let count=1
+  for(const sign of [-1,1]){
+   for(let step=1;step<5;step++){
+    const col=x+step*dx*sign,row=y+step*dy*sign
+    if(!index(col,n)||!index(row,n)||!own.has(row*n+col))break
+    count++
+   }
+  }
+  if(count>=5)return true
+ }
+ return false
+}
+function endTable(w,t,winner,reason,actor,now){
+ w.tables=w.tables.filter(room=>room!==t)
+ if(!t.guest)return
+ const a=w.people[t.host],b=w.people[t.guest]
+ const summary={id:t.id,black:a.name,white:b.name,win:winner===null?'和棋':winner===a.id?'黑胜':'白胜',reason,day:dayKey(now),count:t.moves.length}
+ w.teaRecent=[{...summary,moves:t.moves},...(w.teaRecent??[])].slice(0,6)
+ for(const player of [a,b]){
+  const s=player.tea=teaStats(player)
+  const result=winner===null?'和':winner===player.id?'胜':'负'
+  if(result==='和')s.draws++
+  else if(result==='胜')s.wins++
+  else s.losses++
+  s.streak=result==='胜'?s.streak+1:0
+  s.best=Math.max(s.best,s.streak)
+  s.losing=result==='负'?s.losing+1:0
+  s.history=[{...summary,result,opponent:player===a?b.name:a.name},...s.history].slice(0,8)
+  log(player,'五子棋 · 对阵「'+s.history[0].opponent+'」 · '+reason+'（'+result+'）')
+  if(player.id!==actor)player.version++
+ }
+}
+// 服务端按截止时间判定。离线时不依赖浏览器定时器，恢复连接时先补结算。
+function clearExpired(w,now){
+ const expired=(w.tables??[]).filter(t=>t.until<=now)
+ for(const t of expired){
+  if(!t.guest){w.people[t.host].version++;log(w.people[t.host],'梅花棋牌室 · 等座到期，已免费撤桌')}
+  endTable(w,t,toMove(t)===t.host?t.guest:t.host,'超时',null,t.until)
+ }
+ return expired.length>0
+}
+function runTable(w,p,a,now){
+ const rooms=(w.tables??=[])
+ const mine=rooms.find(t=>occupied(t,p.id))
+ if(a.op==='open'){
+  ok(!mine,'请先结束当前棋桌')
+  const {tier,split,invite=null}=a
+  ok(index(tier,teaRooms.length)&&typeof split==='boolean'&&a.fee===teaRooms[tier].fee,'请重新选择茶位')
+  if(invite!==null)ok(typeof invite==='string'&&invite!==p.id&&w.people[invite]?.plot&&!rooms.some(t=>occupied(t,invite)),'这位邻居暂时不能入座')
+  ok(p.coins>=a.fee/(split?2:1),'茶位费不足')
+  rooms.push({id:crypto.randomUUID(),host:p.id,guest:null,tier,split,fee:a.fee,invite,moves:[],until:now+waitMs})
+  return
+ }
+ const t=rooms.find(t=>t.id===a.table)
+ ok(t&&t.until>now,'棋桌已结束，请返回大厅')
+ if(a.op==='join'){
+  ok(!mine&&!t.guest&&(!t.invite||t.invite===p.id),'这桌已有棋友或仅限受邀住户')
+  ok(a.fee===t.fee&&a.split===t.split,'茶位费用已变，请重新确认')
+  const host=w.people[t.host],share=t.split?t.fee/2:0
+  ok(host.plot&&!overCap(w,host).length,'开桌住户暂时无法对局')
+  ok(host.coins>=t.fee-share&&p.coins>=share,'茶位费不足，双方均未扣款')
+  for(const [q,amount] of [[host,t.fee-share],[p,share]]){
+   q.coins-=amount;q.tea=teaStats(q);q.tea.paid+=amount
+   log(q,'梅花棋牌室 · '+teaRooms[t.tier].name+(amount?'　−'+showWan(amount)+' 万':' · 邻居请客'))
+  }
+  w.teaIncome=(w.teaIncome??0)+t.fee
+  ok(Number.isSafeInteger(w.teaIncome),'院方账本金额超出范围')
+  t.guest=p.id;t.invite=null;t.until=now+turnMs;host.version++;return
+ }
+ if(a.op==='decline'){
+  ok(!t.guest&&t.invite===p.id,'没有这份邀请')
+  w.people[t.host].version++
+  return endTable(w,t,null,'谢绝',p.id,now)
+ }
+ ok(mine===t,'你没有在这一桌入座')
+ if(a.op==='cancel'){
+  ok(!t.guest,'棋局已经开始')
+  return endTable(w,t,null,'撤桌',p.id,now)
+ }
+ ok(t.guest,'请等待另一位棋友')
+ const other=t.host===p.id?t.guest:t.host
+ if(a.op==='resign')return endTable(w,t,other,'认输',p.id,now)
+ ok(a.op==='play'&&toMove(t)===p.id,'还没有轮到你')
+ ok(a.ply===t.moves.length&&index(a.cell,boardSize**2)&&!t.moves.includes(a.cell),'棋盘已变或此处已有棋子')
+ t.moves.push(a.cell)
+ if(five(t.moves))return endTable(w,t,p.id,'五子连珠',p.id,now)
+ if(t.moves.length===boardSize**2)return endTable(w,t,null,'满盘',p.id,now)
+ t.until=now+turnMs
+}
+
+function apply(w,p,a,now){
  const t=a.type
  // 未入住时仍可逛园区、买摆件、挂售、撤单、买入、退货；其余动作需要先有院子
  if(NEEDS_PLOT.has(t))ok(p.plot,'请先选地入住')
@@ -123,6 +536,10 @@ function apply(w,p,a){
   ok(!over.length,'你占用的「'+over.map(([j,m])=>serviceLabel(j,m)).join('、')+'」名额已超出园区定数，请先退还该服务')
  }
  switch(t){
+  case 'farm':return runFarm(p,a,false,now)
+  case 'dine':return serveMeal(w,p,a,now)
+  case 'deliver':return deliverFood(w,p,a,now)
+  case 'chess':return runTable(w,p,a,now)
   case 'checkin':{
    const today=dayKey(Date.now())
    p.checkin??={last:''}
@@ -246,6 +663,15 @@ function apply(w,p,a){
   case 'refund':{
    // 逐件退货：每件按实际支付价退款，单独扣 5% 交易税
    const kind=a.kind
+   if(kind==='farm')return runFarm(p,a,true)
+   if(kind==='land'||kind==='house'){
+    // 开桌后若退房，撤销等待桌。进行中的棋局先由住户明确认输或下完。
+    const seat=w.tables?.find(t=>occupied(t,p.id))
+    if(seat){
+     ok(!seat.guest,'请先下完这盘棋或在棋牌室认输，再退房')
+     endTable(w,seat,null,'撤桌',p.id,now)
+    }
+   }
    if(kind==='house'){
     // 一键退房 = 退地皮 + 退当前使用的三件风格，内部仍逐件计税
     ok(p.plot,'你还没有房子可退')
@@ -326,8 +752,10 @@ export function createGame(db,rows){
    if(a){
     ok(typeof a.request==='string'&&/^[0-9a-f-]{20,48}$/i.test(a.request),'缺少请求编号')
     if(p.requests.includes(a.request))return
+    const now=Date.now()
+    clearExpired(w,now)
     ok(a.version===p.version,'存档在另一处有更新，已同步，请重新确认',409)
-    apply(w,p,a)
+    apply(w,p,a,now)
     p.requests=[a.request,...p.requests].slice(0,40)
     p.version++
    }
@@ -340,18 +768,21 @@ export function createGame(db,rows){
  async function snapshot(id){
   const {rev,w}=await read()
   const online=await db.all('SELECT uid,visiting FROM courtyard_sessions WHERE space=? AND active>?',space,Date.now()-22000)
+  const now=Date.now()
+  // 只读快照先展示到期结果，下一次成功写入时与原动作一同落库。
+  clearExpired(w,now)
   const me=w.people[id];ok(me,'请重新登录',401)
   const publicPeople=Object.values(w.people).filter(p=>groups.has(p.id)).map(p=>({
    id:p.id,gender:groups.get(p.id).gender,name:p.name,plot:p.plot,choice:p.choice,staff:p.staff,event:p.event,shared:p.shared,
-   ownerName:p.plot?groups.get(p.id).aliases[0]:null,
+   farm:farmView(p),ownerName:p.plot?groups.get(p.id).aliases[0]:null,
    online:online.some(s=>s.uid===p.id),
    visitors:[...new Set(online.filter(s=>s.visiting===p.id&&s.uid!==p.id).map(s=>s.uid))],
    display:p.items.filter(i=>i.slot>=0).map(({sku,slot})=>({sku,slot})),
    listings:p.items.filter(i=>i.price>0).map(({sku,listing,price})=>({sku,listing,price}))
   }))
- const {requests,...own}=me
+ const {requests,tea,mealClaims,mealInvites,lastMeal,...own}=me
  // today 由服务端给出，前端不自行判定日期，避免客户端时钟偏差造成「以为已签」
- const checkin={last:own.checkin?.last||'',today:dayKey(Date.now())}
+ const checkin={last:own.checkin?.last||'',today:dayKey(now)}
  // 服务定数：每个工种机器人/真人各 5 个实体的占用，以及我共用同一实体的同组住户
  const pools=services.map((_,j)=>[0,1].map(k=>({...poolOf(w,j,k),cap:POOL,seats:SHARE})))
  const crew=services.map((_,j)=>crewOf(w,me,j))
@@ -360,7 +791,7 @@ export function createGame(db,rows){
  const over=overCap(w,me).map(([j,m])=>({job:j,mode:m,label:serviceLabel(j,m)}))
  // 文案索引：前端按「池名 → 索引」取文案，不自行推算轮换
  const copy=me.copy?.at||{}
- return {rev,me:{...own,checkin,crew,avail,over,copy,displayName:groups.get(id).aliases[0],gender:groups.get(id).gender},pools,people:publicPeople}
+ return {rev,serverTime:now,me:{...own,dining:diningToday(w,me,now),food:foodToday(w,id,now),hall:hallToday(w,id),farm:farmOf(me),checkin,crew,avail,over,copy,displayName:groups.get(id).aliases[0],gender:groups.get(id).gender},pools,people:publicPeople}
  }
  return async (req,ip)=>{
   try{

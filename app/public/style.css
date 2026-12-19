@@ -57,3 +57,86 @@ dialog{padding:0;background:var(--paper);color:var(--ink);border:0;border-radius
 }
 @media(max-width:360px){.ticket,.code-entry .ticket{padding:18px}.ticket h1{font-size:1.76rem}.ticket .lead{letter-spacing:.03em}}
 @media(min-width:681px) and (max-height:750px){.entry.code-entry{padding-block:16px}.code-entry .ticket{padding-block:20px}.code-entry .crest{margin-bottom:5px}.code-entry .crest img{width:30px}.code-entry .lead{margin-bottom:13px}}
+/* 自留地 */
+.farm-card,.farm-body{display:grid;gap:11px;min-width:0}
+.farm-card{padding:12px;background:#f3f4e5;border:1px solid #e0e6cc;border-radius:17px}
+.farm-card .btn{background:#275f49;color:#fffdf6;min-height:39px}
+.farm-card small{color:#435940}
+.farm-scene{display:block;width:100%;height:auto;border-radius:13px}
+.farm-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.farm-row:last-child{border:0}
+.farm-row small{display:block;margin-top:3px}
+.farm-row progress{width:100%;height:8px;display:block;accent-color:#4d8751;margin-top:5px}
+.farm-actions{display:flex;align-items:center;gap:6px;justify-content:flex-end;flex-wrap:wrap;max-width:45%}
+.farm-icon{width:50px;height:50px;background:#eef0d9;border-radius:16px;flex:none;padding:4px}
+.farm-note,.farm-ok{border-radius:12px;padding:10px 13px;font-size:.94rem;background:#f6eddb;color:#75512b}
+.farm-ok{background:#e3efdb;color:#275839}
+.farm-body h3{margin-top:10px}
+.farm-body .jobs button{min-height:44px}
+@media(max-width:480px){
+ .farm-row{gap:7px}.farm-icon{width:38px;height:38px;border-radius:10px}
+ .farm-actions button{padding:8px 10px;font-size:.9rem}.farm-row .grow{font-size:.95rem}
+ .farm-body .money{font-size:.9rem}.farm-body .line{flex-wrap:wrap;gap:5px}
+}
+
+
+
+/* 桂花食堂与梅花棋牌室 */
+.town-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.town-links button{padding:10px 4px;font-size:.91rem;position:relative}
+.tea-dot{position:absolute;width:9px;height:9px;background:#c94e36;right:4px;top:5px;border-radius:50%}
+.tea-head,.food-head{padding:17px 18px;border-radius:17px;color:#fff7df;background:radial-gradient(circle at 92% 90%,#f3b56f40,transparent 37%),linear-gradient(122deg,#9b4b2c,#723c29);display:grid;gap:6px}
+.tea-head{background:radial-gradient(circle at 88% 20%,#829c6f80,transparent 35%),linear-gradient(128deg,#24392e,#236452)}
+.tea-head h3,.food-head h3{margin:0;font-size:1.34rem}
+.tea-head small,.food-head small{color:#f8daa4}
+.tea-head p,.food-head p{font-size:.91rem;line-height:1.5}
+.tea-seats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.tea-seat{padding:16px 5px;display:grid;gap:5px;border:1px solid #e0dac7;border-radius:14px;background:#fcf6e8}
+.tea-seat.selected{background:#e2eed8;box-shadow:inset 0 0 0 2px var(--green)}
+.tea-players span{max-width:48%;overflow-wrap:anywhere}
+.tea-clock{color:#924b31;font-variant-numeric:tabular-nums}
+.tea-board{width:min(100%,52dvh,470px);aspect-ratio:1;margin:0 auto;display:grid;grid-template-columns:repeat(var(--size),1fr);grid-template-rows:repeat(var(--size),1fr);padding:1.4%;border-radius:10px;background:repeating-linear-gradient(175deg,#77391608 0 2px,transparent 2px 6px),linear-gradient(135deg,#f6d694,#dfa560);box-shadow:inset 0 0 0 3px #a56936,inset 0 0 0 5px #ffe4a680;touch-action:manipulation}
+.tea-board .stone{border:none;padding:0;margin:0;min-width:0;min-height:0;position:relative;opacity:1;border-radius:0;background:linear-gradient(#76502a,#76502a) center/100% 1px no-repeat,linear-gradient(#76502a,#76502a) center/1px 100% no-repeat}
+.tea-board .stone:disabled{opacity:1}
+.tea-board .west{background-position:right center,center center;background-size:50% 1px,1px 100%}
+.tea-board .east{background-position:left center,center center;background-size:50% 1px,1px 100%}
+.tea-board .north{background-position:center center,center bottom;background-size:100% 1px,1px 50%}
+.tea-board .south{background-position:center center,center top;background-size:100% 1px,1px 50%}
+.tea-board :is(.east,.west):is(.north,.south){background-size:50% 1px,1px 50%}
+.tea-board .north.west{background-position:right center,center bottom}
+.tea-board .north.east{background-position:left center,center bottom}
+.tea-board .south.west{background-position:right center,center top}
+.tea-board .south.east{background-position:left center,center top}
+.stone:before,.stone.last:after{content:"";position:absolute;inset:5%;border-radius:50%}
+.stone.star:before{background:#725331;inset:39%}
+.stone:is(.black,.white):before{inset:5%;box-shadow:0 2px 3px #532f2475;background:radial-gradient(circle at 32% 24%,#65615e,#211e20 52%,#100d0a)}
+.stone.white:before{background:radial-gradient(circle at 32% 24%,white,#f7f5f1 50%,#bcb2a3)}
+.stone.last:after{background:#ea5136;inset:39%}
+.stone.aim:before{inset:7%;border:3px solid #ad392e;background:#fff4da80}
+.tea-body .line{flex-wrap:wrap}
+@media(max-width:520px){.tea-board{width:100%}.tea-body .jobs button{font-size:.88rem}.town-links button{font-size:.85rem}}
+
+
+/* 桂花食堂 */
+.meal{display:grid;gap:12px;min-width:0;overflow-wrap:anywhere}
+.meal-head{display:flex;align-items:center;justify-content:space-between;background:radial-gradient(circle at 86% 94%,#ce8241,#a8482e 51%,#813324);color:#fff3d2;padding:17px 16px;border-radius:18px;box-shadow:inset 0 0 0 4px #8a372327}
+.meal-head svg{width:26%;max-width:122px;flex-shrink:0}
+.meal-head h3{font-size:1.65rem;margin:5px 0}
+.meal-head small,.meal-head span{color:#ffe7bb;font-size:.84rem}
+.meal-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding:4px;border-radius:14px;background:#f4ead6}
+.meal-tabs button{min-height:42px;padding:3px;border-radius:11px;color:#7b4422;font-weight:bold}
+.meal-tabs .on{background:var(--paper);box-shadow:0 2px 6px #7a4d2826}
+.meal-row{padding:0 0 11px;border-bottom:1px dashed #d9ccad}
+.meal-row .grow>div{margin-top:4px;font-size:.94rem}
+.meal-qty{display:grid;align-items:center;text-align:center;grid-template-columns:41px 28px 41px}
+.meal-step{width:41px;height:41px;font-size:1.4rem;font-weight:bold;border-radius:50%;color:#17624c;background:#e6efdf}
+.meal-step:last-child{background:#26624e;color:white}
+.meal-step:disabled{opacity:.35}
+.meal-local{display:block;color:#7d4b27;margin-top:5px}
+.meal-note{background:#f8efd9;color:#744021;padding:13px 15px;line-height:1.65;border-radius:12px}
+.meal-bar{position:sticky;bottom:0;display:flex;align-items:center;justify-content:space-between;padding:10px 12px 13px;border:1px solid #e4d9be;border-radius:14px;background:#fffcf1;box-shadow:0 -4px 12px #53391a14}
+.meal-paper{display:grid;gap:13px;border:1px solid #eadda9;border-top:5px solid #aa4c32;background:#fffaf0;padding:16px;border-radius:6px 6px 16px 16px}
+.meal-paper .between{flex-wrap:wrap;border-top:1px dashed #cebea4;padding-top:12px}
+.meal-friends{display:flex;flex-wrap:wrap;gap:6px}
+.meal-friends .btn{background:#26624e;color:white}
+@media(max-width:410px){.meal-head{padding:14px 11px}.meal-head h3{font-size:1.35rem}.meal-head small,.meal-head span{font-size:.76rem}.meal-tabs button,.meal .link{font-size:.87rem}.meal .link{padding:5px 1px}.meal-row .money{font-size:.88rem}.meal-bar .primary{padding:8px}.meal-bar{padding:8px 8px 11px}}

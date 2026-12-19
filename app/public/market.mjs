@@ -48,7 +48,7 @@ export function market(ctx) {
       if(count>=5) hint+='。请先撤单或等待成交，再挂售新摆件。'
       if(!content) content='<div class="empty"><p>还没有摆件</p><small>去木兰摆件铺给院子挑个小物件吧。</small></div>'+back('去木兰摆件铺',()=>show(0))
     }
-    open(modules.market,'<div class="toggle">'+links+'</div>'+message(success)+line('可用金币',money(me.coins/10000))+
+    open(modules.market,button('花鸟农贸市场 · 买苗、买种、卖收成',ctx.farm,'btn large')+'<div class="toggle">'+links+'</div>'+message(success)+line('可用金币',money(me.coins/10000))+
       '<div><p class="hint">'+hint+'</p>'+content+'</div>')
   }
 

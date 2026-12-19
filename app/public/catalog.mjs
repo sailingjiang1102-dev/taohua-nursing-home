@@ -31,3 +31,66 @@ export function quote(home,choice,plot){
 // 搬家只换地皮、风格与摆件原样保留，因此只按地价差额结算：搬贵补、搬便宜退，不收手续费。
 // 结果可正可负，调用方按符号决定走 pay() 还是 credit()。
 export function moveQuote(from,to){return land[to-1].cost-land[from-1].cost}
+
+// 自留地价格单位为万，结算前统一转整数金币。作物顺序对应存档编号。
+export const bedPrices=[0,10,20,40], birdLimit=6, feedPrice=0.5, millYield=12
+export const crops=[
+ {name:'小白菜',seed:1,days:1,sale:2.5},
+ {name:'萝卜',seed:2,days:2,sale:6},
+ {name:'玉米',seed:2,days:2,sale:5},
+ {name:'西红柿',seed:4,days:3,sale:12},
+ {name:'西瓜',seed:8,days:5,sale:25},
+ {name:'人参',seed:30,days:10,sale:70}
+]
+export const corn=2
+export const poultry=[
+ {name:'鸡',shed:15,cost:5,days:3,ration:1,sale:1,names:['毛球','桂花','小满','金宝','豆豆','米粒']},
+ {name:'鸭',shed:20,cost:8,days:5,ration:2,sale:2,names:['扁扁','小溪','阿福','白露','荷包','水花']}
+]
+export const goods=[...crops,...poultry.map(p=>({name:p.name+'蛋',sale:p.sale}))]
+
+
+// 食堂轮换菜单。按作物、鸡蛋、鸭蛋在 goods 里的编号取货，限量是全园每日总量及单户上限。
+export const foodLimits=[[15,3],[12,3],[12,3],[10,2],[8,2],[5,1],[30,6],[20,4]]
+export const menus=[
+ {title:'番茄炒蛋 · 白菜豆腐汤',items:[6,3,0,7]},
+ {title:'玉米蒸蛋 · 萝卜煲',items:[6,2,1,7]},
+ {title:'咸鸭蛋粥 · 清甜西瓜',items:[7,0,4,6]},
+ {title:'参汤 · 番茄蛋花面',items:[5,3,6,7]},
+ {title:'玉米饼 · 翡翠白玉汤',items:[2,0,6,7]},
+ {title:'萝卜丝饼 · 西瓜盅',items:[1,4,7,6]},
+ {title:'番茄玉米羹 · 双蛋拼盘',items:[3,2,6,7]}
+]
+// 茶位按整桌标价，费用单位为金币。对局不涉及金币输赢。
+export const boardSize=13,waitMs=600000,turnMs=180000
+export const teaRooms=[
+ {name:'路边小板凳',snack:'粗茶一壶',fee:10000},
+ {name:'梅花雅座',snack:'龙井与瓜子',fee:30000},
+ {name:'桃花包间',snack:'茶点与时果',fee:60000},
+ {name:'院长专属厅',snack:'双人下午茶',fee:100000}
+]
+
+
+// 三餐和茶点。金额全部为整数金币，份数指一桌的总份数。
+export const mealPeriods=[
+ {name:'夜间',hours:'00:00—04:59',basic:'热水',items:[]},
+ {name:'早餐',hours:'05:00—10:59',basic:'白粥',items:[
+  ['茶叶蛋',2000],['油条',3000],['现磨豆浆',3000],['小笼包',8000],
+  ['皮蛋瘦肉粥',10000],['虾仁馄饨',12000],['广式早茶套餐',38000]]},
+ {name:'午餐',hours:'11:00—16:59',basic:'蛋炒饭',items:[
+  ['清炒小白菜',6000],['西红柿炒鸡蛋',10000],['酸辣土豆丝',8000],['红烧肉',25000],
+  ['糖醋排骨',30000],['清蒸鲈鱼',35000],['北京烤鸭',50000],['佛跳墙',120000]]},
+ {name:'晚餐',hours:'17:00—23:59',basic:'阳春面',items:[
+  ['葱油拌面',5000],['兰州牛肉面',15000],['扬州狮子头',20000],['菌菇鸡汤',25000],
+  ['羊肉泡馍',30000],['潮汕牛肉火锅',60000],['海鲜大排档套餐',88000],['满汉全席',380000]]}
+]
+export const teaSnacks=[['豆花',3000],['双皮奶',6000],['桂花糕',5000],['绿豆汤',4000],
+ ['冰镇西瓜',8000],['手冲咖啡',12000],['明前龙井',18000]]
+// need 的每一项是 [goods 编号, 每锅用量]。配方次序对应该日售出量。
+export const localDishes=[
+ {name:'桃园番茄宴',price:60000,yield:4,need:[[3,1],[6,1]]},
+ {name:'咸蛋黄焗南瓜',price:25000,yield:3,need:[[7,2]]},
+ {name:'奶香玉米烙',price:25000,yield:4,need:[[2,1]]},
+ {name:'冰镇西瓜拼盘',price:50000,yield:8,need:[[4,1]]},
+ {name:'长白山参鸡汤',price:200000,yield:6,need:[[5,1]]}
+]

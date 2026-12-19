@@ -1,3 +1,6 @@
+import {diningPanel} from './dining.mjs'
+import {chess} from './chess.mjs'
+import {farm,farmCard,foodPanel} from './farm.mjs'
 import {modules,styles,categories,kinds,decor,prices,palette,land,serviceNames,services,serviceCost,actions,quote,effects} from './catalog.mjs'
 import {textAt} from './copy.mjs'
 import {icon,scene} from './art.mjs'
@@ -7,7 +10,7 @@ import {market} from './market.mjs'
 const $=s=>document.querySelector(s)
 const app=$('#app'),sheet=$('#sheet')
 const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
-const money=n=>`<span class="money"><i class="coin"></i>${n.toLocaleString('zh-CN',{maximumFractionDigits:3})} 万</span>`
+const money=n=>`<span class="money"><i class="coin"></i>${n.toLocaleString('zh-CN',{maximumFractionDigits:4})} 万</span>`
 // 令牌持久化到 localStorage：关页、重开浏览器都能自动进入，无需再输昵称与入住码
 // 仍兼容读取 sessionStorage，避免本次升级把已登录的标签页踢下线
 const readKey=()=>localStorage.getItem('peach-key')||sessionStorage.getItem('peach-key')||null
@@ -55,12 +58,23 @@ async function api(path,body={}){
  const r=await fetch('/api/'+path,{method:'POST',headers,body:JSON.stringify(auth?body:{...body,visiting,key:token})})
  const data=await r.json()
  if(!r.ok){if(!auth&&r.status===401&&token)reset();throw Object.assign(new Error(data.error),{status:r.status})}
+ if((path==='action'||path==='state')&&(!data?.me?.dining||!data.me.hall||!Array.isArray(data.people)))throw Error('存档回执不完整')
  return data
 }
 function assign(data){
- me=data.me;people=data.people;pools=data.pools||[];rev=data.rev
+ me=data.me;me.hall.now=data.serverTime;people=data.people;pools=data.pools||[];rev=data.rev
+}
+// 同一笔未确认付款始终沿用原请求号和存档版本。刷新时只核单，不自动付款。
+let pendingMeal=null
+function rememberMeal(order){
+ pendingMeal=order
+ try{
+  if(order)sessionStorage.setItem('peach-meal',JSON.stringify({id:me.id,request:order.request}))
+  else sessionStorage.removeItem('peach-meal')
+ }catch{} // 浏览器可能禁用存储，页内重试仍使用内存中的请求号。
 }
 function reset(){
+ rememberMeal(null);diningState={}
  token=null;me=null;visiting=null;people=[];pools=[];rev=0;inside=false;page='map';draft=''
  // 会话失效（401）或主动退出时，两处存储一并清除，确保不会残留旧令牌
  localStorage.removeItem('peach-key');sessionStorage.removeItem('peach-key');close();entry()
@@ -68,6 +82,15 @@ function reset(){
 function enter(data){
  resetPark()
  assign(data);plot=me.plot||land.find(l=>!owner(l.id))?.id||1;page=me.plot?'home':'map';visiting=null;inside=false;render()
+ let previous
+ try{previous=JSON.parse(sessionStorage.getItem('peach-meal'))}catch{}
+ if(previous){
+  rememberMeal(null)
+  if(previous.id===me.id&&previous.request){
+   if(me.dining.receipt?.orderRequest===previous.request)showDining({tab:'receipt'})
+   else notify('上次付款结果未确认，请先核对小票和收支记录。')
+  }
+ }
 }
 async function poll(){
  if(!token||busy||polling||!me)return
@@ -76,9 +99,43 @@ async function poll(){
  try{
   const data=await api('state')
   if(busy||oldToken!==token||data.rev<rev)return
-  const changed=JSON.stringify(data.people)!==JSON.stringify(people)||data.me.version!==me.version
+  const newDay=data.me.checkin.today!==me.checkin.today
+  const focused=modalPage.startsWith('tea-')?modalPage.slice(4):''
+  const priorTable=me.hall?.rooms.find(t=>t.id===focused)
+  const hallChanged=JSON.stringify(me.hall?.rooms)!==JSON.stringify(data.me.hall.rooms)||me.hall?.earned!==data.me.hall.earned
+  const newMeal=newDay||me.dining.period!==data.me.dining.period
+  const diningChanged=JSON.stringify(me.dining)!==JSON.stringify(data.me.dining)
+  const foodChanged=JSON.stringify(me.food)!==JSON.stringify(data.me.food)
+  const seats=person=>JSON.stringify(person.hall.rooms.filter(t=>[t.host,t.invite,t.guest].includes(person.id)).map(t=>[t.id,t.guest]))
+  const changed=diningChanged||seats(me)!==seats(data.me)||newDay||JSON.stringify(data.people)!==JSON.stringify(people)||data.me.version!==me.version
   const edited=me.version!==data.me.version
   assign(data)
+  if(sheet.open&&modalPage.startsWith('tea-')&&!['tea-form','tea-review'].includes(modalPage)){
+   const key=modalPage.slice(4)
+   const table=me.hall.rooms.find(t=>t.id===key)
+   const clock=sheet.querySelector('.tea-clock')
+   if(clock&&table)clock.textContent=Math.max(0,Math.ceil((table.until-me.hall.now)/1000))+' 秒'
+   const top=sheet.scrollTop
+   if((priorTable?JSON.stringify(priorTable)!==JSON.stringify(table):hallChanged)||edited){
+    const seated=me.hall.rooms.find(t=>t.guest&&[t.host,t.guest].includes(me.id))
+    showChess(key==='lobby'&&seated&&edited?seated.id:key)
+    sheet.scrollTop=top
+   }
+  }
+  if(sheet.open&&modalPage==='dining'&&(diningChanged||edited||changed)){
+   if(newMeal||!me.plot){
+    showDining()
+    if(newMeal)notify('已换餐，菜单和待结餐单已刷新。')
+   }else showDining(diningState,true)
+  }
+  if(sheet.open&&modalPage.startsWith('food-')&&(foodChanged||edited||hallChanged||diningChanged)){
+   const top=sheet.scrollTop
+   showFood(modalPage.slice(5));sheet.scrollTop=top
+  }
+  if(sheet.open&&modalPage==='order-check'&&(newDay||edited)){
+   showFood('kitchen','订单或库存有变化，请核对后重新交货。')
+  }
+  if(sheet.open&&modalPage==='farm'&&(edited||newDay)){close();notify(newDay?'新的一天开始了，农活已刷新。':'家人更新了自留地，请重新打开。')}
   if(edited&&page==='edit'){close();goHome();notify('另一处已更新存档，已载入最新院落')}
   else if(changed){
    if(page==='edit'){
@@ -90,15 +147,52 @@ async function poll(){
  }catch(e){if($('.connection'))$('.connection').textContent='连接中断，正尝试恢复…'}
  finally{polling=false}
 }
+async function payMeal(data){
+ const signature=JSON.stringify(data)
+ if(pendingMeal?.signature!==signature){
+  rememberMeal({signature,request:crypto.randomUUID(),version:me.version})
+ }
+ const {request,version}=pendingMeal
+ let reply
+ try{
+  reply=await api('action',{...data,request,version})
+ }catch(e){
+  if(!me)return
+  // 网关可能改写响应。任何错误都先核单，不能仅凭状态码推断未扣款。
+  try{reply=await api('state')}catch{}
+  if(!me)return
+  if(reply){assign(reply);render()}
+  showDining(data.day===me.dining.day&&data.period===me.dining.period?diningState:{})
+  if(pendingMeal&&reply&&e.status===400){
+   rememberMeal(null);notify(e.message)
+  }else if(pendingMeal)notify('尚未确认付款。可重试原单，已支付的订单不会重复扣款。')
+  return
+ }
+ assign(reply);render()
+ showDining(diningState)
+}
 async function act(data,callback){
  if(busy)return
  busy=true
  try{
   if(page==='map')keepMapPosition()
+  if(data.type==='dine'&&data.op==='order')return await payMeal(data)
   const reply=await api('action',{...data,request:crypto.randomUUID(),version:me.version})
+  // 同一版本的其他操作已成功，未送达的原单不可能再成交。
+  if(pendingMeal?.version===me.version)rememberMeal(null)
   assign(reply);close();render();callback?.()
  }catch(e){
-  if(e.status===409&&me){const info=await api('state');assign(info);close();goHome()}
+  if(e.status===409&&me){const info=await api('state');assign(info);close();goHome();if(data.type==='chess')showChess();if(data.type==='dine')showDining()}
+  else if(data.type==='dine'){
+   try{
+    const before=me.dining
+    assign(await api('state'));render()
+    showDining(before.day===me.dining.day&&before.period===me.dining.period?diningState:{})
+   }catch{}
+  }
+  else if(data.type==='deliver'||data.type==='chess'){
+   try{assign(await api('state'));close();render();if(data.type==='deliver')showFood('kitchen');else showChess()}catch{}
+  }
   notify(e.status?e.message:'暂时无法保存，请检查连接后重试')
  }finally{busy=false}
 }
@@ -207,7 +301,7 @@ function render(){
  if($('#name'))$('#name').oninput=e=>{draft=e.target.value;$('.plaque b').textContent=draft.trim()||land[plot-1].name}
 }
 function placeCtx(){
- return {me,open,act,button:pb,visitPlace,reopen:showPlace,shop:showMarket,services:()=>staff(0),
+ return {me,open,act,button:pb,dine:showDining,food:showFood,chess:showChess,visitPlace,reopen:showPlace,shop:showMarket,services:()=>staff(0),
   locate:k=>{
    close();locateVenue(k);render()
    $('.park-window').scrollIntoView({block:'center'})
@@ -240,7 +334,7 @@ function confirmMove(to,diff){
  const from=land[me.plot-1],target=land[to-1]
  const settle=diff>0?`需补地价差额 ${money(diff)}`:diff<0?`退还地价差额 ${money(-diff)}`:'两块地价格相同，无需补退'
  open('确认搬家',`<h3>${esc(from.name)} → ${esc(target.name)}</h3>
- <p>院名「${esc(me.name)}」、三件风格、庭院摆件和已聘服务全部原样跟随，只更换地皮。</p>
+ <p>院名「${esc(me.name)}」、三件风格、庭院摆件、已聘服务和自留地全部原样跟随，只更换地皮。</p>
  <div class="line"><span>面积</span><b>${from.area} m² → ${target.area} m²</b></div>
  <div class="line"><span>地价结算</span>${settle}</div>
  <div class="line"><span>搬家手续费</span>不收取</div>
@@ -301,6 +395,8 @@ function homePage(){
  <div class="boardline"><div class="row">${badge(p)}<b>${l.name}　${l.area} m²</b></div>
  ${selves?button(icon('edit')+' 改院名',rename,'btn'):button('回到自己家',goHome,'btn')}</div>
  ${peopleHere?`<div class="detail"><div class="inline">${icon('people')} 正在做客 · ${peopleHere}</div></div>`:''}
+ ${selves?townLinks():''}
+ ${farmCard(p,me,button,showFarm)}
  </section>
  <section class="panel"><div class="line"><h2>${selves?modules.home:modules.neighbors}</h2><span class="pill">${selves?'已自动保存':'只读参观'}</span></div>
  <h3 style="overflow-wrap:anywhere">${who(p)}</h3>
@@ -314,7 +410,47 @@ function homePage(){
  <div class="line"><h3>庭院摆件 · ${p.display.length} / 5</h3>${selves?button('挑选摆件',showMarket,'link'):''}</div>
  </section>`
 }
-function showMarket(){market({get me(){return me},get people(){return people},button:pb,esc,money,open,act,close,notify})}
+function townLinks(){
+ const room=me.hall.rooms.find(t=>t.host===me.id||t.guest===me.id)
+ const invite=me.hall.rooms.some(t=>t.invite===me.id)
+ const title=room?(room.guest?'返回棋局':'等待棋友'):invite?'棋友邀约':'五子棋'
+ const waiting=me.dining.invites.length
+ return '<div class="town-links">'+button(waiting?'饭局请柬 '+waiting+'<i class="tea-dot"></i>':'桂花食堂',()=>showDining(waiting?{tab:'invite'}:{}))+button('今日行情',()=>showFood('market'))+button(title+(invite||room?'<i class="tea-dot"></i>':''),()=>showChess())+'</div>'
+}
+function townContext(){
+ return {me,people,button:pb,open,esc,act,money,clear:()=>popFns.clear(),dine:showDining,food:showFood,chess:showChess,farm:showFarm,
+  reload:async()=>{const key=modalPage;await poll();if(sheet.open&&modalPage===key)showFood(key.slice(5))}}
+}
+function showChess(id='',point=null){
+ const top=sheet.scrollTop
+ chess(townContext(),id,point)
+ if(point!==null)sheet.scrollTop=top
+}
+let diningState={}
+function showDining(state={},keep=false){
+ const y=sheet.scrollTop
+ let warning=''
+ if(pendingMeal){
+  if(me.dining.receipt?.orderRequest===pendingMeal.request){
+   rememberMeal(null)
+   state={tab:'receipt'};keep=false
+  }else if(me.version!==pendingMeal.version){
+   // 例如另一端已领取基础餐，覆盖了上次小票。不能用新版本重付旧单。
+   rememberMeal(null)
+   state={};keep=false
+   warning='存档已更新，已停止重试。请先核对小票和收支记录。'
+  }
+ }
+ diningState=state
+ diningPanel(townContext(),state)
+ if(keep)sheet.scrollTop=y
+ if(warning)notify(warning)
+}
+function showFood(which,hint){foodPanel(townContext(),which,hint)}
+function showFarm(tab=0){
+ farm({food:showFood,get me(){return me},get view(){return getPerson(me.id)?.farm},button:pb,esc,money,open,act,clear:()=>popFns.clear()},tab)
+}
+function showMarket(){market({farm:()=>showFarm(2),get me(){return me},get people(){return people},button:pb,esc,money,open,act,close,notify})}
 function rename(){
  open('院落取名',`<label class="stack">院落名称<input id="rename" maxlength="14" value="${esc(me.name)}"></label><small>最多 14 个字，院名会显示在桃花园区和丁香邻里中。</small>${pb('保存院名',()=>act({type:'rename',name:$('#rename').value},()=>notify('已更换门牌')),'primary large')}`)
 }
@@ -337,7 +473,7 @@ function askRefund(title,parts,base,data,done){
  <div class="detail">${parts.map(([k,v])=>`<div class="line"><span>${esc(k)}</span>${money(v)}</div>`).join('')}
  <div class="line"><span>交易税（5%）</span>${money(base*500/10000)}</div>
  <div class="line"><b>实际退款</b>${money(refundWan(base))}</div></div>
- <small>退还后不可恢复。摆件会回到仓库，已购风格与服务会从你的名下移除。</small>
+ ${['land','house'].includes(data.kind)?'<small>摆件退回仓库，自留地保留并暂停生产。等待中的棋桌会免费撤桌，进行中的棋局请先下完或认输。</small>':'<small>确认后将移除本件资产，款项直接到账。</small>'}
  ${pb('确认退还',()=>act(data,()=>notify(done)),'primary large')}${pb('再想想',close,'ghost large')}`)
 }
 function refundPanel(){
@@ -346,8 +482,8 @@ function refundPanel(){
   const plotCost=land[me.plot-1].cost
   const parts=[[land[me.plot-1].name,plotCost],...me.choice.map((n,k)=>[decor[k][n],prices[k][n]])]
   const house=parts.reduce((s,[,v])=>s+v,0)
-  rows.push(`<div class="sheetline"><div class="grow"><h3>整院退还</h3><small>地皮 + 当前三件风格，逐件计税</small></div>${pb('退还',()=>askRefund('整院退还',parts,house,{type:'refund',kind:'house'},'已退房，款项已入账'),'btn')}</div>`)
-  rows.push(`<div class="sheetline"><div class="grow"><h3>只退地皮</h3><small>保留已购风格，退房后仍可免费复用</small></div>${pb('退还',()=>askRefund('只退地皮',[[land[me.plot-1].name,plotCost]],plotCost,{type:'refund',kind:'land'},'已退还地皮'),'btn')}</div>`)
+  rows.push(`<div class="sheetline"><div class="grow"><h3>整院退还</h3><small>地皮 + 当前三件风格，逐件计税。自留地保留、暂停生产</small></div>${pb('退还',()=>askRefund('整院退还',parts,house,{type:'refund',kind:'house'},'已退房，款项已入账'),'btn')}</div>`)
+  rows.push(`<div class="sheetline"><div class="grow"><h3>只退地皮</h3><small>保留已购风格和自留地，生产暂停</small></div>${pb('退还',()=>askRefund('只退地皮',[[land[me.plot-1].name,plotCost]],plotCost,{type:'refund',kind:'land'},'已退还地皮'),'btn')}</div>`)
  }
  for(const [k,list] of me.owned.entries())for(const n of list){
   const used=!!me.plot&&me.choice[k]===n
@@ -363,6 +499,7 @@ function profile(){
  open('紫罗兰入住证',`<div class="detail">
  <div class="line"><b>${esc(me.displayName)}　${me.gender}</b><small>住户 ${me.id.slice(1)}</small></div>
  <div class="line">${me.plot?esc(me.name):'尚未入住'}${cash()}</div></div>
+ ${me.farm?pb('自留地仓房 · 农家物件退还',()=>showFarm(3),'btn'):''}
  ${refundPanel()}
  <h3>金盏花账本</h3><div>${me.logs.map(s=>`<div class="sheetline"><span class="compact">${esc(s)}</span></div>`).join('')}</div>
  <small>已确认的变更保存在服务器上，同组昵称共享进度。未确认的试搭会在退出时取消。</small>

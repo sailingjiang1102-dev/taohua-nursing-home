@@ -46,7 +46,7 @@ const roster = JSON.parse(readFileSync(new URL('roster.demo.json', import.meta.u
 const files = ['server.mjs', 'engine.mjs', 'access.mjs', 'reset-access.mjs', 'schema.sql', 'roster.demo.json', 'public/catalog.mjs', 'public/copy.mjs', 'public/copy-0.mjs', 'public/copy-1.mjs', 'public/copy-2.mjs', 'public/copy-3.mjs', 'public/copy-4.mjs', 'public/copy-5.mjs', 'public/copy-6.mjs', 'public/copy-7.mjs', 'public/copy-8.mjs', 'public/copy-svc.mjs']
 const host = '127.0.0.1'
 
-async function fixture(t) {
+async function fixture(t,fixedNow) {
   const dir = mkdtempSync(join(tmpdir(), 'peach-test-'))
   const db = join(dir, 'test.sqlite')
   let proc, origin
@@ -73,7 +73,8 @@ async function fixture(t) {
     const port = probe.address().port
     await new Promise(resolve => probe.close(resolve))
     origin = 'http://' + host + ':' + port
-    proc = spawn(process.execPath, ['server.mjs'], {
+    const clock=fixedNow?['--import','data:text/javascript,'+encodeURIComponent('Date.now=()=>'+fixedNow)]:[]
+    proc = spawn(process.execPath, [...clock,'server.mjs'], {
       windowsHide: true, cwd: dir, stdio: ['ignore', 'pipe', 'pipe'],
       env: {...process.env, PEACH_HOST: host, PEACH_PORT: String(port), PEACH_DB: db, PEACH_ROSTER:join(dir,'roster.demo.json'), PEACH_PROXY:'', PEACH_ORIGIN:''}
     })
@@ -633,4 +634,628 @@ test('健康检查、错误限流和名单隔离',async t=>{
  }
  for(let i=0;i<45;i++)await f.api('check',null,{nickname:'不在名单'},403)
  await f.api('check',null,{nickname:'不在名单'},429)
+})
+
+async function farmFixture(t){
+ const f=await fixture(t)
+ const code=randomUUID(), nickname=roster[0].aliases[0]
+ const {challenge}=await f.api('check',null,{nickname})
+ const p=await f.api('login',null,{nickname,challenge,code,confirm:code})
+ const act=async (data,status=200)=>{
+  const r=await f.api('action',p.token,{version:p.me.version,request:randomUUID(),...data},status)
+  if(status===200)p.me=r.me
+  return r
+ }
+ const doFarm=(op,extra={},status)=>act({type:'farm',op,...extra},status)
+ const back=(op,extra={},status)=>act({type:'refund',kind:'farm',op,...extra},status)
+ const build=()=>act({type:'build',plot:1,name:'桃花田',choice:[0,0,0],price:quote(p.me,[0,0,0],1)})
+ // 只回拨隔离库里的照料日期，不改生产时钟，不开放日期参数。
+ const past=()=>{
+  const db=new DatabaseSync(f.db)
+  try{
+   const w=JSON.parse(db.prepare('SELECT body FROM courtyard_world').get().body)
+   const farm=w.people[p.me.id].farm
+   for(const x of [...farm.beds,...farm.birds])x.last='2001-08-01'
+   db.prepare('UPDATE courtyard_world SET body=?,rev=rev+1').run(JSON.stringify(w))
+  }finally{db.close()}
+ }
+ return {f,p,act,doFarm,back,build,past}
+}
+
+test('自留地 · 旧户默认空地，未入住拦截，浇水按地块限次，出售幂等',async t=>{
+ const {p,doFarm:d,build,back,f}=await farmFixture(t)
+ assert.equal(p.me.farm.beds[0].paid,0)
+ await d('seed',{k:0,price:1},400)
+ await build()
+ const start=p.me.coins
+ await d('bed',{k:1,price:10})
+ await d('seed',{k:0,price:0},400)
+ await d('seed',{k:0,price:1})
+ await d('sow',{k:1,seed:0})
+ await back('seed',{k:0,price:1},400)
+ await back('bed',{k:1,price:10},400)
+ await d('harvest',{k:1},400)
+ await d('water',{k:1})
+ assert.equal(p.me.farm.beds[1].last,p.me.checkin.today)
+ await d('harvest',{k:1})
+ await d('harvest',{k:1},400)
+ const request=randomUUID()
+ for(const qty of [0,-1,.1,2,'1'])await d('sell',{k:0,qty,price:p.me.food.prices[0],day:p.me.food.day},400)
+ await d('sell',{k:0,qty:1,price:25},400)
+ const sale={k:0,qty:1,price:p.me.food.prices[0],day:p.me.food.day,request}
+ await d('sell',sale);await d('sell',sale)
+ assert.equal(p.me.coins,start-110000+sale.price)
+ await back('bed',{k:1,price:10})
+ await d('bed',{k:1,price:10})
+ await d('seed',{k:0,price:1})
+ await d('sow',{k:1,seed:0})
+ await d('water',{k:1,today:'2099-01-01'},400)
+ await f.restart()
+ assert.deepEqual((await f.api('state',p.token)).me.farm,p.me.farm)
+})
+
+test('自留地 · 玉米加工、鸡鸭成年次日下蛋、捡蛋、出售、离线及退款',async t=>{
+ const {p,doFarm:d,build,back,past}=await farmFixture(t)
+ await build()
+ const start=p.me.coins
+ await d('seed',{k:2,price:2})
+ await d('sow',{k:0,seed:2})
+ await d('water',{k:0})
+ await d('water',{k:0},400)
+ past()
+ await d('water',{k:0});await d('harvest',{k:0});await d('mill')
+ await d('mill',{},400)
+ assert.equal(p.me.farm.grain,12)
+ await back('feed',{price:.5},400)
+ await d('bird',{k:0,price:5},400)
+ for(const k of [0,1]){
+  await d('shed',{k,price:k?20:15})
+  await d('bird',{k,price:k?8:5})
+  await back('shed',{k,price:k?20:15},400)
+ }
+ const id=p.me.farm.birds[0].id
+ await d('name',{id,name:'小花'})
+ await d('name',{id,name:'<bad>'},400)
+ await d('buyFeed',{qty:10,price:5})
+ await d('feed',{id})
+ await d('feed',{id},400)
+ await d('feed')
+ assert.equal(p.me.farm.grain,9)
+ assert.equal(p.me.farm.feed,10)
+ for(let i=2;i<=6;i++){
+  past()
+  await d('feed')
+  await d('feed',{},400)
+  assert.deepEqual(p.me.farm.nest,[Math.max(0,i-3),Math.max(0,i-5)])
+ }
+ assert.equal(p.me.farm.feed,4)
+ assert.equal(p.me.farm.birds[0].name,'小花')
+ await d('collect')
+ await d('collect',{},400)
+ const {prices:rates,day}=p.me.food
+ const eggIncome=rates[6]*3+rates[7]
+ await d('sell',{k:6,qty:3,price:rates[6],day})
+ await d('sell',{k:7,qty:1,price:rates[7],day})
+ assert.equal(p.me.coins,start-550000+eggIncome)
+ await back('bird',{id,price:50},400)
+ await back('bird',{id,price:5})
+ await back('shed',{k:0,price:15})
+ await back('feed',{price:.5})
+ assert.equal(p.me.coins,start-550000+eggIncome+194750)
+})
+
+test('自留地 · 满舍、饲料不足、访客只读、并发、搬家与退房恢复',async t=>{
+ const {p,doFarm:d,build,act,f,back}=await farmFixture(t)
+ await build()
+ await d('shed',{k:0,price:15})
+ for(let i=0;i<6;i++)await d('bird',{k:0,price:5})
+ await d('bird',{k:0,price:5},400)
+ await d('buyFeed',{qty:1,price:.5})
+ await d('feed',{},400)
+ assert.equal((await f.api('state',p.token)).me.farm.feed,1)
+ const version=p.me.version
+ const replies=await Promise.all([0,1].map(()=>f.api('action',p.token,{type:'farm',op:'feed',id:p.me.farm.birds[0].id,version,request:randomUUID()},null)))
+ assert.deepEqual(replies.map(r=>r.status).sort(),[200,409])
+ p.me=replies.find(r=>r.status===200).me
+ const farm=p.me.farm
+ assert.equal(farm.feed,0)
+ const r=await act({type:'move',plot:2,price:6})
+ assert.deepEqual(p.me.farm,farm)
+ const view=r.people[0].farm
+ assert.equal(view.birds.length,6)
+ assert.deepEqual(Object.keys(view.birds[0]).sort(),['age','kind'])
+ assert.equal(view.feed,undefined)
+ const leaving=await act({type:'refund',kind:'land'})
+ assert.equal(leaving.people[0].farm,null)
+ await d('feed',{},400)
+ await build()
+ assert.deepEqual(p.me.farm,farm)
+ await d('seed',{k:1,price:2})
+ await act({type:'refund',kind:'house'})
+ await back('seed',{k:1,price:2})
+ assert.deepEqual(p.me.farm,farm)
+})
+
+test('农贸市场与小院的按钮可完成播种、收购、养禽和退还',async t=>{
+ const {p,build,act}=await farmFixture(t)
+ await build()
+ const {farm,farmCard}=await import('./public/farm.mjs')
+ const {market}=await import('./public/market.mjs')
+ const callbacks=new Map()
+ let html='',view=null,seq=0
+ const ctx={
+  get me(){return p.me},get view(){return view},get people(){return []},
+  esc:String,money:n=>n+' 万',clear:()=>callbacks.clear(),
+  button(label,fn){const id=++seq;callbacks.set(id,fn);return '<button data-n="'+id+'">'+label+'</button>'},
+  open(title,body){html=title+body;assert.doesNotMatch(html,/undefined|NaN|\$\{/)},
+  farm:()=>farm(ctx,2),
+  async act(data,cb){const r=await act(data);view=r.people[0].farm;cb()}
+ }
+ async function click(label){
+  const re=/<button data-n="(\d+)">([^<]+)<\/button>/g
+  const btn=[...html.matchAll(re)].find(m=>m[2]===label)
+  assert.ok(btn,'找不到按钮 '+label)
+  await callbacks.get(+btn[1])()
+ }
+ const start=p.me.coins
+ market(ctx)
+ for(const label of ['花鸟农贸市场 · 买苗、买种、卖收成','买 1 万','确认支付 1 万','选种','播种','浇水','收获','仓房','全卖','确认出售'])await click(label)
+ assert.equal(p.me.coins,start-10000+p.me.food.prices[0])
+ for(const label of ['禽舍','搭建 15 万','确认支付 15 万','买苗 5 万','确认支付 5 万','去农贸','10 份','确认支付 5 万','全喂 · 用 1 份'])await click(label)
+ assert.equal(p.me.farm.feed,9)
+ assert.match(html,/成长 1\/3 天/)
+ const neighbor=farmCard({id:'p02',farm:view},p.me,ctx.button,()=>{})
+ assert.match(neighbor,/只读参观/)
+ assert.doesNotMatch(neighbor,/去打理|毛球/)
+ await click('仓房');await click('退还');await click('确认退还')
+ assert.equal(p.me.farm.feed,8)
+ assert.equal(p.me.coins,start-10000+p.me.food.prices[0]-250000+4750)
+})
+
+test('全部六款作物的成本、天数与收购价可独立结算',async t=>{
+ const {p,build,doFarm:d,past}=await farmFixture(t)
+ await build()
+ for(const [k,[price,days,sale]] of [[1,1,2.5],[2,2,6],[2,2,5],[4,3,12],[8,5,25],[30,10,70]].entries()){
+  const start=p.me.coins
+  await d('seed',{k,price});await d('sow',{k:0,seed:k})
+  for(let i=0;i<days;i++){
+   await d('harvest',{k:0},400)
+   past();await d('water',{k:0})
+  }
+  await d('harvest',{k:0});const unit=p.me.food.prices[k]
+  assert.ok(unit>=sale*10000&&unit<=sale*12000)
+  await d('sell',{k,price:unit,qty:1,day:p.me.food.day})
+  assert.equal(p.me.coins,start+unit-price*10000)
+ }
+})
+
+
+import {foodToday,five} from './engine.mjs'
+import {goods} from './public/catalog.mjs'
+test('食堂 · 北京时间分三批放量、午夜清算、八样行情保底且每日全园一致',()=>{
+ const at=s=>Date.parse('2026-12-18T'+s+':00+08:00')
+ const get=(s,w={})=>foodToday(w,'p01',at(s))
+ const a=get('00:00'),b=get('12:00'),c=get('18:00')
+ assert.deepEqual(a,get('11:59'));assert.deepEqual(b,get('17:59'))
+ for(const [i,r] of c.orders.entries()){
+  assert.equal(r.released,r.total)
+  assert.ok(r.released>b.orders[i].released&&b.orders[i].released>a.orders[i].released)
+  assert.equal(r.price,Math.round(c.prices[r.k]*1.3))
+ }
+ const old={kitchen:{day:'2026-12-17',used:[123],expense:10,thanks:[{}]}}
+ assert.deepEqual(get('00:00',old),a)
+ assert.deepEqual(a.prices,foodToday({},'p02',at('23:59')).prices)
+ assert.notDeepEqual(a.prices,a.yesterday)
+ assert.deepEqual(a.yesterday,foodToday({},'p01',at('00:00')-1).prices)
+ for(const [k,g] of goods.entries())assert.ok(a.prices[k]>=g.sale*10000&&Number.isSafeInteger(a.prices[k]))
+})
+test('棋盘 · 四向五连、长连、断点与行尾不能跨行',()=>{
+ for(const step of [1,13,12,14]){
+  const arr=[40,1,40+step,2,40+step*2,3,40+step*3,4,40+step*4]
+  if(step===12)for(let j=0;j<arr.length;j+=2)arr[j]+=5
+  assert.equal(five(arr),true)
+  assert.equal(five(arr.slice(0,-2)),false)
+ }
+ assert.equal(five([10,41,11,42,12,43,13,44,14]),false)
+ assert.equal(five([1,41,2,42,3,43,5,44,6]),false)
+ assert.equal(five([1,41,2,42,3,43,5,44,6,45,4]),true)
+})
+async function village(t,count=3,fixedNow){
+ const f=await fixture(t,fixedNow)
+ const all=[]
+ const state=async p=>{
+  const r=await f.api('state',p.token)
+  Object.assign(p,r);return r
+ }
+ const act=async(p,data,status=200)=>{
+  const r=await f.api('action',p.token,{version:p.me.version,request:randomUUID(),...data},status)
+  if(r.status===200)Object.assign(p,r)
+  return r
+ }
+ for(let i=0;i<count;i++){
+  const code=randomUUID(),nickname=roster[i].aliases[0]
+  const {challenge}=await f.api('check',null,{nickname})
+  const p=await f.api('login',null,{nickname,challenge,code,confirm:code})
+  const choice=[0,0,0]
+  await act(p,{type:'build',plot:i+1,choice,name:'桃源'+(i+1),price:quote(p.me,choice,i+1)})
+  all.push(p)
+ }
+ const patch=fn=>{
+  const db=new DatabaseSync(f.db)
+  try{
+   const w=JSON.parse(db.prepare('SELECT body FROM courtyard_world').get().body)
+   fn(w)
+   db.prepare('UPDATE courtyard_world SET body=?,rev=rev+1').run(JSON.stringify(w))
+  }finally{db.close()}
+ }
+ const chess=(p,op,data={},status)=>act(p,{type:'chess',op,...data},status)
+ const start=async(split=true,invite=null)=>{
+  await chess(all[0],'open',{tier:1,split,invite,fee:30000})
+  return all[0].me.hall.rooms[0].id
+ }
+ return {all,f,act,state,patch,chess,start}
+}
+test('食堂 · 单户限额、入账去重、过期价拒绝、两户争最后一份只成交一次',async t=>{
+ const {all,act,state,patch}=await village(t)
+ const [a,b,c]=all,k=6
+ const {day,prices,orders}=a.me.food
+ const offer=orders.find(q=>q.k===k)
+ const {price,limit}=offer
+ patch(w=>{for(const p of all){w.people[p.me.id].farm=structuredClone(p.me.farm);w.people[p.me.id].farm.produce[k]=10}})
+ const start=a.me.coins
+ const supply={type:'deliver',day,k,price,qty:limit,request:randomUUID()}
+ await act(a,{...supply,day:'2000-01-01'},400)
+ await act(a,{...supply,price:price+1},400)
+ await act(a,{...supply,qty:limit+1},400)
+ await act(a,{type:'farm',op:'sell',k,qty:1,price:prices[k],day:'2000-01-01'},400)
+ await act(a,supply);await act(a,supply)
+ assert.equal(a.me.coins,start+limit*price)
+ assert.equal(a.me.farm.produce[k],10-limit)
+ assert.equal(a.me.food.thanks[0].name,a.me.name)
+ assert.equal(a.me.food.expense,limit*price)
+ await act(a,{...supply,request:randomUUID(),qty:1},400)
+ patch(w=>{w.kitchen.used[k]=offer.released-1})
+ const both=await Promise.all([b,c].map(p=>act(p,{type:'deliver',day,k,price,qty:1},null)))
+ assert.deepEqual(both.map(x=>x.status).sort(),[200,400])
+ await state(b);await state(c)
+ assert.equal(b.me.farm.produce[k]+c.me.farm.produce[k],19)
+ assert.equal(b.me.food.expense,(limit+1)*price)
+ assert.equal(c.me.food.orders.find(o=>o.k===k).left,0)
+})
+test('棋牌室 · 定向邀约、婉拒、撤桌、无余额不扣款、同时入座与重试',async t=>{
+ const {all:[a,b,c],state,chess,start,patch}=await village(t)
+ const total=a.me.coins+b.me.coins+c.me.coins
+ let table=await start(false,b.me.id)
+ await state(c);assert.equal(c.me.hall.rooms.length,0)
+ await chess(c,'join',{table,fee:30000,split:false},400)
+ await chess(b,'decline',{table});await state(a)
+ table=await start();await chess(a,'cancel',{table})
+ assert.equal(a.me.hall.earned,0)
+ table=await start(true)
+ const cash=b.me.coins
+ patch(w=>{w.people[b.me.id].coins=0})
+ await chess(b,'join',{table,fee:30000,split:true},400)
+ patch(w=>{w.people[b.me.id].coins=cash})
+ await state(a);assert.equal(a.me.hall.earned,0)
+ const data={table,fee:30000,split:true,request:randomUUID()}
+ const results=await Promise.all([b,c].map(p=>chess(p,'join',data,null)))
+ assert.deepEqual(results.map(r=>r.status).sort(),[200,400])
+ const winner=results[0].status===200?b:c
+ await chess(winner,'join',data)
+ await state(a);await state(b);await state(c)
+ assert.equal(a.me.hall.earned,30000)
+ assert.equal(a.me.hall.stats.paid,15000)
+ assert.equal(winner.me.hall.stats.paid,15000)
+ assert.equal(a.me.coins+b.me.coins+c.me.coins,total-30000)
+})
+test('棋牌室 · 轮次和观战权限、断线重连、五连获胜、输赢不转账、战绩有界',async t=>{
+ const {all:[a,b,c],f,state,chess,start}=await village(t)
+ const cash=a.me.coins,other=b.me.coins
+ const table=await start(false)
+ await chess(b,'join',{table,split:false,fee:30000});await state(a)
+ await chess(c,'play',{table,ply:0,cell:25},400)
+ await chess(b,'play',{table,ply:0,cell:25},400)
+ await chess(a,'play',{table,ply:0,cell:169},400)
+ await chess(a,'play',{table,ply:1,cell:25},400)
+ for(const [ply,cell] of [80,1,81,2,82,3,83,4,84].entries()){
+  if(ply===1)await chess(b,'play',{table,ply,cell:80},400)
+  await chess(ply%2?b:a,'play',{table,ply,cell})
+  if(ply===4){
+   await f.restart();await state(c);await state(a)
+   assert.deepEqual(c.me.hall.rooms[0].moves,[80,1,81,2,82])
+   assert.deepEqual(c.me.hall.rooms,a.me.hall.rooms)
+  }
+ }
+ await state(b)
+ assert.equal(a.me.coins,cash-30000);assert.equal(b.me.coins,other)
+ assert.deepEqual(a.me.hall.recent[0].moves,[80,1,81,2,82,3,83,4,84])
+ assert.equal(a.me.hall.stats.wins,1);assert.equal(b.me.hall.stats.losses,1)
+ assert.equal(a.me.hall.rooms.length,0)
+ assert.equal(b.me.hall.stats.history[0].opponent,a.me.name)
+ for(let i=0;i<9;i++){
+  const table=await start()
+  await chess(b,'join',{table,fee:30000,split:true})
+  await chess(b,'resign',{table});await state(a)
+ }
+ assert.equal(a.me.hall.stats.best,10)
+ assert.equal(a.me.hall.stats.history.length,8)
+ assert.equal(a.me.hall.recent.length,6)
+ assert.equal(a.me.hall.leaders[0].wins,10)
+})
+test('棋牌室 · 等桌过期免费，超时负场只结算一次，重新进入可继续开桌',async t=>{
+ const {all:[a,b],patch,state,chess,start,act}=await village(t,2)
+ const expire=()=>patch(w=>{w.tables[0].until=Date.now()-1000})
+ await start();expire();await state(a)
+ assert.equal(a.me.hall.rooms.length,0);assert.equal(a.me.hall.earned,0)
+ const table=await start(false)
+ await chess(b,'join',{table,fee:30000,split:false});await state(a)
+ await act(a,{type:'refund',kind:'land'},400)
+ expire();await state(a);await state(a);await state(b)
+ assert.equal(a.me.hall.stats.losses,1);assert.equal(b.me.hall.stats.wins,1)
+ await start()
+ await state(b)
+ assert.equal(b.me.hall.stats.wins,1);assert.equal(b.me.hall.earned,30000)
+})
+
+
+test('食堂和棋桌的按钮 · 从收购交货到邀请、入座、确认落子与认输',async t=>{
+ const {all:[a,b],patch,state,act}=await village(t,2,mealTime('09:00'))
+ const {diningPanel}=await import('./public/dining.mjs')
+ const {foodPanel}=await import('./public/farm.mjs')
+ const {chess}=await import('./public/chess.mjs')
+ patch(w=>{w.people[a.me.id].farm=structuredClone(a.me.farm);w.people[a.me.id].farm.produce[6]=2})
+ await state(a)
+ let player=a, html='',seq=0
+ const buttons=new Map()
+ const ctx={
+  get me(){return {...player.me,hall:{...player.me.hall,now:player.serverTime}}},
+  get people(){return player.people},
+  money:n=>n+' 万',esc:String,
+  clear:()=>buttons.clear(),
+  button(label,fn,cls,extra=''){
+   const id=++seq
+   buttons.set(id,{label,fn,extra})
+   return '<button data-n="'+id+'">'+label+'</button>'
+  },
+  open(title,body){html=body;assert.doesNotMatch(html,/NaN|undefined|\$\{/)},
+  dine:state=>diningPanel(ctx,state),
+  food:(id,hint)=>foodPanel(ctx,id,hint),
+  chess:(id,point)=>chess(ctx,id,point),
+  act:async(data,cb)=>{await act(player,data);cb()}
+ }
+ async function tap(title){
+  const entry=[...buttons].find(([id,v])=>(v.label.startsWith(title)||v.extra.includes(title))&&html.includes('data-n="'+id+'"')&&!v.extra.includes('disabled'))
+  assert.ok(entry,'缺少按钮 '+title)
+  await entry[1].fn()
+ }
+ ctx.food('market');await tap('食堂采购');await tap('交 2 份');await tap('确认交货')
+ assert.equal(player.me.farm.produce[6],0)
+ await tap('园区账本');assert.match(html,/累计棋牌室/)
+ const balance=a.me.coins
+ await tap('去食堂点餐');await tap('茶点');await tap('增加豆花');await tap('增加豆花')
+ await tap('结账 / 请客');await tap('桃源2');await tap('继续点餐');await tap('早餐')
+ await tap('免费领');assert.equal(a.me.coins,balance)
+ await tap('回到菜单');await tap('结账 / 请客');assert.match(html,/已选 1 户/)
+ assert.match(html,/确认支付 0.6 万/);await tap('减少豆花');await tap('确认支付 0.3 万')
+ assert.equal(a.me.coins,balance-3000);assert.match(html,/已邀请 桃源2/)
+ await tap('回到菜单');assert.doesNotMatch(html,/结账 \/ 请客/)
+ player=b;await state(b);ctx.dine();await tap('茶点');await tap('增加豆花')
+ await tap('结账 / 请客');await tap('桃源1');await tap('继续点餐');await tap('请柬');await tap('免费赴约')
+ assert.match(html,/桃源1 请客/);assert.equal(b.me.dining.revenue,3000)
+ await tap('回到菜单');await tap('结账 / 请客')
+ assert.match(html,/已选 1 户/);assert.match(html,/豆花/);assert.match(html,/确认支付 0.3 万/)
+ player=a;await state(a)
+ ctx.chess();await tap('选茶开桌');await tap('桃源2');await tap('确认开桌')
+ player=b;await state(b);ctx.chess();await tap('入座');await tap('确认入座并开局')
+ player=a;await state(a);ctx.chess();await tap('第7行第7列 空位')
+ assert.equal(a.me.hall.rooms[0].moves.length,0)
+ await tap('确认落子');assert.deepEqual(a.me.hall.rooms[0].moves,[84])
+ player=b;await state(b);ctx.chess();await tap('认输');await tap('确认认输')
+ assert.equal(b.me.hall.stats.losses,1)
+ await tap('棋友榜');await tap('回看');await tap('上一步')
+ assert.match(html,/第 0 \/ 1 手/)
+ await tap('下一步');assert.match(html,/第 1 \/ 1 手/)
+})
+
+
+import {serveMeal,diningToday} from './engine.mjs'
+const mealTime=h=>Date.parse('2026-12-18T'+h+':00+08:00')
+function mealWorld(){
+ const people={}
+ for(const id of ['a','b','c'])people[id]={id,name:'小院'+id,coins:1000000,version:0,plot:1,logs:[]}
+ return {people}
+}
+test('食堂 · 北京时间切餐、零余额免费、每餐一次、错过无损失',()=>{
+ const w=mealWorld(),{a,b}=w.people
+ a.coins=0
+ const before=structuredClone(b)
+ for(const [i,[start,end,name]] of [['00:00','04:59','热水'],['05:00','10:59','白粥'],['11:00','16:59','蛋炒饭'],['17:00','23:59','阳春面']].entries()){
+  const now=mealTime(start),{day,period,basicTaken}=diningToday(w,a,now)
+  assert.equal(period,i);assert.equal(basicTaken,false)
+  const input={op:'basic',day,period}
+  serveMeal(w,a,input,now)
+  assert.deepEqual(a.lastMeal.items,[[name,1]])
+  assert.equal(diningToday(w,a,mealTime(end)).basicTaken,true)
+  assert.throws(()=>serveMeal(w,a,input,mealTime(end)),/领过/)
+  assert.throws(()=>serveMeal(w,a,input,mealTime(end)+60000),/更换/)
+  diningToday(w,b,now)
+ }
+ assert.equal(a.coins,0);assert.deepEqual(b,before)
+ assert.equal(diningToday(w,a,mealTime('05:00')+86400000).basicTaken,false)
+})
+test('食堂 · 旧账补锅，混合来源按锅出菜，售罄不回补，跨日清台',()=>{
+ const w=mealWorld(),{a}=w.people,now=mealTime('12:00')
+ const {day,period}=diningToday(w,a,now)
+ w.kitchen={day,byHome:{a:[0,0,1,1,1,1,0,1],b:[0,0,0,0,0,0,1,1]}}
+ assert.deepEqual(diningToday(w,a,now).specials.map(s=>s.left),[4,3,4,8,6])
+ const order={op:'order',day,period,lines:[{group:'local',i:0,qty:4,price:60000}],total:240000}
+ serveMeal(w,a,order,now)
+ assert.deepEqual(a.lastMeal.sources,['小院a','小院b'])
+ assert.throws(()=>serveMeal(w,a,order,now),/余量/)
+ assert.equal(a.coins,760000)
+ const next=diningToday(w,a,now+86400000)
+ assert.ok(next.specials.every(s=>!s.left));assert.equal(next.revenue,0);assert.equal(next.totalRevenue,240000)
+})
+test('食堂 · 茶点全天、按份核价、拒绝改价和超支、请客只付一桌、请柬到期',()=>{
+ const w=mealWorld(),{a,b,c}=w.people,now=mealTime('02:00')
+ const {day,period}=diningToday(w,a,now)
+ const line={group:'snack',i:0,price:3000,qty:3}
+ const order={day,period,op:'order',lines:[line],total:9000,guests:['b','c']}
+ for(const bad of [{total:0},{guests:['a']},{guests:['b','b']},{guests:['x']},{lines:[line,line]},...[
+  {qty:1.2},{qty:0},{qty:100},{price:1},{i:-1},{group:'main'},{group:'local',price:60000}
+ ].map(v=>({lines:[{...line,...v}]}))]){
+  assert.throws(()=>serveMeal(w,a,{...order,...bad},now))
+ }
+ a.coins=8999;assert.throws(()=>serveMeal(w,a,order,now),/余额/);assert.equal(b.mealInvites,undefined)
+ a.coins=9000;serveMeal(w,a,order,now)
+ assert.equal(a.coins,0);assert.equal(w.mealIncome.total,9000)
+ const invitation={op:'attend',ticket:b.mealInvites[0].id}
+ assert.throws(()=>serveMeal(w,a,invitation,now))
+ serveMeal(w,b,invitation,now+86399999)
+ assert.equal(b.coins,1000000);assert.equal(b.lastMeal.total,0)
+ assert.throws(()=>serveMeal(w,b,invitation,now+86399999))
+ assert.throws(()=>serveMeal(w,c,invitation,now+86400000))
+ assert.equal(diningToday(w,c,now+86400000).invites.length,0)
+})
+test('食堂 · 旧请柬没有来源仍可免费赴约，不沿用上一笔付款编号',()=>{
+ const w=mealWorld(),{a}=w.people,now=mealTime('12:00')
+ a.lastMeal={orderRequest:randomUUID(),sources:['之前的供货户']}
+ const ticket={id:randomUUID(),host:'老邻居',items:[['奶香玉米烙',1]],until:now+60000}
+ a.mealInvites=[ticket]
+ serveMeal(w,a,{op:'attend',ticket:ticket.id},now)
+ assert.deepEqual(a.lastMeal.sources,[])
+ assert.equal(a.lastMeal.host,ticket.host)
+ assert.deepEqual(a.lastMeal.items,ticket.items)
+ assert.equal(a.lastMeal.total,0)
+ assert.equal(a.coins,1000000)
+ assert.ok(!Object.hasOwn(a.lastMeal,'orderRequest'))
+ assert.equal(a.mealInvites.length,0)
+})
+test('食堂 · 实际交鸭蛋、凑锅、整桌请客去重、重启赴约、两户抢最后一份',async t=>{
+ const {all,f,act,state,patch}=await village(t,3,mealTime('12:00'))
+ const [a,b,c]=all,{day,period}=a.me.dining
+ const price=a.me.food.orders.find(q=>q.k===7).price
+ patch(w=>{for(const p of all){w.people[p.me.id].farm=structuredClone(p.me.farm);w.people[p.me.id].farm.produce[7]=1}})
+ const supply={type:'deliver',day,k:7,price,qty:1}
+ const pumpkin=p=>p.me.dining.specials.find(s=>s.i===1)
+ await act(a,supply);assert.equal(pumpkin(a).left,0)
+ await act(b,supply);assert.equal(pumpkin(b).left,3)
+ const line={group:'local',i:1,qty:1,price:25000}
+ const buy={type:'dine',day,period,op:'order',lines:[line],total:25000}
+ const order={...buy,request:randomUUID(),guests:[c.me.id],lines:[{...line,qty:2},{group:'main',i:3,price:25000,qty:1}],total:75000}
+ const money=b.me.coins
+ await act(b,order);await act(b,order)
+ assert.equal(b.me.coins,money-75000);assert.equal(pumpkin(b).left,1)
+ assert.deepEqual(b.me.dining.receipt.sources,[a.me.name,b.me.name])
+ assert.equal(b.me.dining.receipt.orderRequest,order.request)
+ assert.equal(b.me.dining.revenue,75000);assert.equal(b.me.food.expense,2*price)
+ assert.ok(b.people.every(p=>!p.mealInvites&&!p.lastMeal))
+ await f.restart();await state(c)
+ assert.equal(c.me.dining.invites.length,1)
+ assert.deepEqual(c.me.dining.invites[0].sources,[a.me.name,b.me.name])
+ assert.ok(!JSON.stringify(c).includes(order.request))
+ await state(b);assert.equal(b.me.dining.receipt.orderRequest,order.request)
+ const attend={type:'dine',op:'attend',ticket:c.me.dining.invites[0].id}
+ const original=c.me.coins
+ await act(c,attend);await act(c,attend,400)
+ assert.equal(c.me.coins,original);assert.equal(c.me.dining.basicTaken,false)
+ assert.deepEqual(c.me.dining.receipt.sources,b.me.dining.receipt.sources)
+ assert.ok(!Object.hasOwn(c.me.dining.receipt,'orderRequest'))
+ assert.ok(!JSON.stringify(c).includes(order.request))
+ const results=await Promise.all([a,c].map(p=>act(p,buy,null)))
+ assert.deepEqual(results.map(r=>r.status).sort(),[200,400])
+ await state(b)
+ assert.equal(pumpkin(b).left,0);assert.equal(b.me.dining.totalRevenue,100000)
+})
+
+// 运行实际结账按钮和 act，替换浏览器外壳；付款、查单使用真实 HTTP 和隔离 SQLite。
+async function checkoutFixture(t,fault){
+ const {all:[a,b],f,state}=await village(t,2,Date.parse('2026-12-19T09:00:00+08:00'))
+ await state(a)
+ const {diningPanel}=await import('./public/dining.mjs')
+ const {foodPanel}=await import('./public/farm.mjs')
+ const requests=[],before=a.me.coins
+ let loseQuery=false
+ async function transport(path,options){
+  const cmd=JSON.parse(options.body)
+  if(path==='/api/state'&&loseQuery){loseQuery=false;throw Error('暂时离线')}
+  if(cmd.type!=='dine'||cmd.op!=='order')return fetch(f.origin+path,options)
+  requests.push({request:cmd.request,version:cmd.version})
+  if(requests.length===1&&fault==='before')throw Error('请求未送达')
+  const result=await fetch(f.origin+path,options)
+  if(requests.length===1&&['502','offline','400','empty'].includes(fault)){
+   await result.arrayBuffer()
+   loseQuery=fault==='offline'
+   if(fault==='400')return Response.json({error:'网关异常'},{status:400})
+   if(fault==='empty')return Response.json({})
+   return new Response('Bad Gateway',{status:502})
+  }
+  return result
+ }
+ const sheet={addEventListener(){},showModal(){this.open=true},close(){this.open=false}}
+ const alert={scrollIntoView(){}}
+ const doc={querySelector:s=>s==='#sheet'?sheet:s==='#modal-error'?alert:{addEventListener(){}}}
+ const values=new Map()
+ const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)}
+ const source=readFileSync(new URL('public/app.mjs',import.meta.url),'utf8')
+  .replace(/^import .*$/gm,'').split(/\r?\nstart\(\)\r?\n/)[0]
+ const mount=Function('document','localStorage','sessionStorage','fetch','diningPanel','foodPanel','initial',
+  source+'\nrender=()=>{}; page="home"; token=initial.token; assign(initial); showDining(); return {popFns,showFood,poll}')
+ const {popFns,showFood,poll}=mount(doc,storage,storage,transport,diningPanel,foodPanel,a)
+ async function tap(...labels){
+  for(const label of labels){
+   const btn=[...sheet.innerHTML.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)].find(([,attr,body])=>
+    !attr.includes('disabled')&&(body===label||attr.includes('aria-label="'+label+'"')))
+   assert.ok(btn,'缺少按钮 '+label)
+   await popFns.get(Number(btn[1].match(/data-x="(\d+)"/)[1]))()
+  }
+ }
+ const pay='确认支付 0.3 万'
+ const buy=()=>tap('茶点','增加豆花','结账 / 请客','桃源2',pay)
+ async function verify(count){
+  await state(a);await state(b)
+  assert.equal(before-a.me.coins,3000*count)
+  assert.equal(a.me.dining.totalRevenue,3000*count)
+  assert.equal(b.me.dining.invites.length,count)
+  assert.match(sheet.innerHTML,/已结账/);assert.doesNotMatch(sheet.innerHTML,/确认支付/)
+  assert.equal(values.has('peach-meal'),false)
+ }
+ return {requests,buy,verify,pay,tap,sheet,showFood,poll}
+}
+test('食堂 · 付款成功但网关返回 502，自动核实小票，再点相同菜可另开新单',async t=>{
+ const {buy,verify,tap,requests}=await checkoutFixture(t,'502')
+ await buy();await verify(1);assert.equal(requests.length,1)
+ await tap('回到菜单');await buy();await verify(2)
+ assert.notEqual(requests[0].request,requests[1].request)
+})
+test('食堂 · 写库后回执和查单均中断，手动重试只扣一次',async t=>{
+ const {buy,verify,tap,pay,requests}=await checkoutFixture(t,'offline')
+ await buy();await tap(pay);await verify(1)
+ assert.deepEqual(requests[1],requests[0])
+})
+for(const fault of ['400','empty'])test('食堂 · 网关改写回执为 '+fault+' 仍能定位已付小票',async t=>{
+ const {buy,verify,requests}=await checkoutFixture(t,fault)
+ await buy();await verify(1);assert.equal(requests.length,1)
+})
+test('食堂 · 请求未送达，原单可以安全重试',async t=>{
+ const {buy,verify,tap,pay,requests}=await checkoutFixture(t,'before')
+ await buy();await tap(pay);await verify(1)
+ assert.deepEqual(requests[1],requests[0])
+})
+test('食堂 · 请求未送达后先领免费餐，点菜和客人仍保留',async t=>{
+ const {buy,verify,tap,pay,requests,sheet}=await checkoutFixture(t,'before')
+ await buy();await tap('继续点餐','早餐','免费领白粥','回到菜单','结账 / 请客')
+ assert.match(sheet.innerHTML,/已选 1 户/)
+ await tap(pay);await verify(1)
+ assert.notEqual(requests[0].request,requests[1].request)
+})
+test('食堂 · 恢复联网后轮询核单，旧付款按钮消失',async t=>{
+ const {buy,verify,poll,requests}=await checkoutFixture(t,'offline')
+ await buy();await poll();await verify(1);assert.equal(requests.length,1)
+})
+test('食堂 · 小白菜采购价精确到 1 金币',async t=>{
+ const {sheet,showFood}=await checkoutFixture(t)
+ showFood('kitchen')
+ assert.match(sheet.innerHTML,/小白菜[\s\S]*?3\.4125 万/)
+ assert.doesNotMatch(sheet.innerHTML,/3\.413 万/)
 })

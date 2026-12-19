@@ -50,19 +50,20 @@ export function buildings(button,show,pin){
    `data-venue="${i}" style="--at:${x/width*100}%;--row:${y/height*100}%" aria-label="参观${name}" title="${name}"`
  )}).join('')
 }
-export function tour({me,open,button,act,visitPlace,reopen,shop,services,locate},i){
+export function tour({me,open,button,act,visitPlace,reopen,shop,services,locate,dine,food,chess},i){
  const done=me.outings||{}
  const count=Object.keys(done).length
  if(i===undefined){
   const order=[0,1,2,8,3,6,4,7,5]
   open(modules.commons,`<div class="line"><strong>蒲公英足迹　${count} / 9</strong><small>免费体验</small></div>
   <div class="commons-grid">${order.map(k=>button(`<img alt="" src="${picture(k)}"><b>${places[k].name}</b><small>${k===8?'北门':districts[venues[k].region]}</small>${done[k]!==undefined?'<span class="check" aria-label="已到访">✓</span>':''}`,()=>visitPlace(k),'commons-card',`aria-label="${places[k].name}" aria-description="${done[k]!==undefined?'已到访':'未到访'}"`)).join('')}</div>
-  <p class="hint">9 处公共设施分布在住宅之间和北门。参加活动即可留下足迹，全部免费。</p>`)
+  <div class="town-links">${button('桂花食堂',()=>dine(),'btn')}${button('今日行情',()=>food('market'),'btn')}${button('五子棋',()=>chess(),'btn')}</div>
+  <p class="hint">9 处公共设施分布在住宅之间和北门。原有体验全部免费。食堂基础餐免费，加菜按份收费。梅花棋牌室另设付费棋桌，围观免费。</p>`)
   return
  }
  const loc=places[i]
  const pass=done[i]!==undefined
- const more=i===7&&me.plot?button('逛'+modules.market,shop,'ghost'):i===8&&me.plot?button('管理'+modules.staff,services,'ghost'):''
+ const more=i===3?button('食堂点餐',()=>dine(),'primary'):i===5?button('五子棋大厅',()=>chess(),'primary'):i===7&&me.plot?button('逛'+modules.market,shop,'ghost'):i===8&&me.plot?button('管理'+modules.staff,services,'ghost'):''
  open(loc.name,`<div class="venue-art"><img alt="${loc.name}外观" src="${picture(i)}"></div>
  <div class="line"><b>${loc.side}</b><span class="pill">${pass?'已到访':'免费参观'}　${count} / 9</span></div>
  <p>${introOf(me,i)}</p>

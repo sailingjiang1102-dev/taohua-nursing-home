@@ -1,6 +1,6 @@
 # 桃花养老院
 
-一个文字经营类 H5 小游戏。30 户人家在桃花园区安家，聘请服务、布置院落、逛公共设施、经营邻里集市。
+一个文字经营类 H5 小游戏。30 户人家在桃花园区安家，聘请服务、布置院落、打理自留地、经营邻里集市，还能在桂花食堂请客、到梅花棋牌室下五子棋。
 
 服务端是 Node.js 原生 HTTP + SQLite（`node:sqlite`），无第三方依赖；前端是原生 ES Module + SVG，无构建步骤。
 
@@ -8,7 +8,7 @@
 
 ## 快速开始
 
-**环境要求**：Node.js ≥ 22.5（依赖内置 `node:sqlite`，无需任何 npm 包）。
+**运行环境**建议使用 Node.js 24。本次在 Node.js 24.22.3 验证了启动、存档升级、备份恢复和回归测试。使用内置 `node:sqlite`，无需安装 npm 包。
 
 ```bash
 # 用演示名单起一个本地实例（不碰正式名单与正式存档）
@@ -65,7 +65,7 @@ cd app && node test.mjs
 │   ├── status.mjs        运维：只读汇总（仅输出数字，不含昵称与凭据）
 │   ├── maintenance.mjs   运维：存档备份（输出含住户数据，切勿公开）
 │   ├── reset-access.mjs  运维：重置某组的入住码
-│   ├── test.mjs          回归测试（22 项）
+│   ├── test.mjs          回归测试（47 项）
 │   ├── roster.demo.json  演示名单（虚构昵称，可公开）
 │   └── public/
 │       ├── index.html    入口页
@@ -76,6 +76,9 @@ cd app && node test.mjs
 │       ├── copy-*.mjs    32 个文案池 × 100 条 = 3200 条
 │       ├── park*.mjs     园区全景 SVG 的分区绘制
 │       ├── market.mjs    海棠集市：买卖摆件、二手交易、仓库退还
+│       ├── farm*.mjs     自留地、养殖、行情与食堂采购
+│       ├── dining*.mjs   桂花食堂菜单、付款、请柬与小票
+│       ├── chess.mjs     梅花棋牌室、观战与回放
 │       ├── garden.js / house.js / room.js  院落与房间的 SVG 绘制
 │       └── style.css / park.css
 ├── private/
@@ -169,6 +172,15 @@ PEACH_DB=/abs/state/peach.sqlite PEACH_ROSTER=/abs/private/roster.json node app/
 ---
 
 ## 部署
+
+### 已有玩家的实例升级
+
+1. 发布前记录原实例 `GET /api/status` 的 `claimed`、`players`、`houses` 和 `integrity`，并保留可恢复的数据库备份。可使用托管平台的持久卷快照，或在能访问数据库的环境运行上文的备份脚本。SQLite 开启 WAL 时不要只复制正在使用的主文件。
+2. 在原实例更新代码，沿用原持久化目录、`PEACH_DB` 和 `PEACH_ROSTER`。启动包装默认使用项目根目录下的 `state/peach.sqlite` 和 `private/roster.json`。部署包不要包含本地 `state/`、测试库、备份或演示启动脚本。详见 [D18](docs/DECISIONS.md#d18-发布前必须移走-state)。
+3. 本次继续使用 `residents-v1` 和现有三张表，无需导入数据或重置入住码。农场、棋局和食堂的新增字段按需初始化。更新后刷新旧页面，让浏览器加载与后端配套的结账代码。
+4. 开放游戏前再次核对上述状态和老住户的院落、余额、物品。若人数意外归零，先暂停写入并检查原数据库挂载。路径错误时 SQLite 可能创建空库，单看 `integrity: true` 无法确认旧存档是否已加载。
+
+### 启动命令
 
 当前线上实例由 WorkBuddy 托管平台运行，入口 `start.mjs`，只暴露单个 HTTP 端口：
 
